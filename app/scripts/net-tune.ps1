@@ -1083,6 +1083,18 @@ switch ($Action) {
         }
     }
     "GetPresets" { Invoke-GetPresets }
+    "GetLinkStatus" {
+        if (!$NicName) { Send-Result -Ok $false -ActionName "GetLinkStatus" -Errors @("NicName is required") }
+        else {
+            try {
+                $adapter = Get-NetAdapter -Name $NicName -ErrorAction Stop
+                Send-Result -Ok $true -ActionName "GetLinkStatus" -Nic $NicName -Results @(@{ status = $adapter.Status })
+            }
+            catch {
+                Send-Result -Ok $false -ActionName "GetLinkStatus" -Nic $NicName -Errors @($_.Exception.Message)
+            }
+        }
+    }
     "Benchmark" {
         try {
             # Warm up pings (discard first few to allow adapter to settle)

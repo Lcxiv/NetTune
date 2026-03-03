@@ -323,6 +323,15 @@ function registerIpcHandlers() {
         });
     });
 
+    ipcMain.handle('net:getLinkStatus', async (_event, nic) => {
+        if (!nic) return 'Unknown';
+        const res = await runPowerShell('GetLinkStatus', nic, {});
+        if (res.ok && res.results && res.results.length > 0) {
+            return res.results[0].status || 'Unknown';
+        }
+        return 'Unknown';
+    });
+
     ipcMain.handle('net:openInRegedit', async (_event, regPath) => {
         if (!regPath) return { ok: false, message: 'No registry path provided' };
         try {

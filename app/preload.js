@@ -42,6 +42,7 @@ contextBridge.exposeInMainWorld('netTune', {
     applyPreset: (nic, presetName) => ipcRenderer.invoke('net:applyPreset', nic, presetName),
     setSingleSetting: (nic, category, name, value) => ipcRenderer.invoke('net:setSingleSetting', nic, category, name, value),
     benchmark: (target, pings) => ipcRenderer.invoke('net:benchmark', target, pings),
+    getLinkStatus: (nic) => ipcRenderer.invoke('net:getLinkStatus', nic),
 
     // Utilities
     openInRegedit: (regPath) => ipcRenderer.invoke('net:openInRegedit', regPath),

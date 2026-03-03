@@ -8,10 +8,10 @@ description: session start — orient to NetTune project state and resume work
    `c:\Users\Administrator\.gemini\antigravity\scratch\Network Tweaks\AGENTS.md`
 
 2. Read the manual guide — specifically the Phase 1 Recommendations table and Known Issues section:
-   `C:\Users\Administrator\.gemini\antigravity\brain\be15e4b6-4330-45e5-9c41-00aa47666e1b\nettune_manual_guide.md`
+   `c:\Users\Administrator\.gemini\antigravity\scratch\Network Tweaks\docs\nettune_manual_guide.md`
 
 3. Read the task tracker to see what is done and what is deferred:
-   `C:\Users\Administrator\.gemini\antigravity\brain\be15e4b6-4330-45e5-9c41-00aa47666e1b\task.md`
+   `c:\Users\Administrator\.gemini\antigravity\scratch\Network Tweaks\docs\task.md`
 
 4. Summarize current state to the user:
    - What was completed in prior sessions (from task.md checkmarks)
@@ -29,8 +29,8 @@ description: session start — orient to NetTune project state and resume work
 | Document | Purpose |
 |----------|---------|
 | `AGENTS.md` | Skill-to-area map, rules per agent, smoke tests |
-| `nettune_manual_guide.md` | Full technical reference (12 sections) |
-| `task.md` | Phase 1 checklist — done/deferred status |
+| `docs\nettune_manual_guide.md` | Full technical reference (12 sections) |
+| `docs\task.md` | Project checklist — done/deferred status |
 | File headers | Each source file has a `@file` header block for fast lookup |
 
 ## Deferred Items (as of Phase 1 completion)

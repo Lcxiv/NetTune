@@ -74,8 +74,6 @@
         panelTitle: document.getElementById('panel-title'),
         panelCount: document.getElementById('panel-count'),
         panelContent: document.getElementById('panel-content'),
-        logContent: document.getElementById('log-content'),
-        btnClearLog: document.getElementById('btn-clear-log'),
         applyBar: document.getElementById('apply-bar'),
         applyBarText: document.getElementById('apply-bar-text'),
         btnDiscard: document.getElementById('btn-discard'),
@@ -566,7 +564,6 @@
         dom.btnRefresh.addEventListener('click', loadNics);
         dom.btnBackup.addEventListener('click', onBackup);
         dom.btnRestore.addEventListener('click', onRestore);
-        dom.btnClearLog.addEventListener('click', clearLog);
         dom.btnDiscard.addEventListener('click', discardChanges);
         dom.btnApplyChanges.addEventListener('click', applyDirtyChanges);
 
@@ -704,8 +701,10 @@
     async function loadAllSettings() {
         if (!currentNic) return;
         setBusy(true);
-        dom.panelTitle.textContent = 'Loading settings...';
-        dom.panelContent.innerHTML = '<div class="loading-state"><div class="spinner-lg"></div><p>Reading adapter, TCP/IP, registry and power settings...</p></div>';
+        if (activeTab !== 'optimizer') {
+            dom.panelTitle.textContent = 'Loading settings...';
+            dom.panelContent.innerHTML = '<div class="loading-state"><div class="spinner-lg"></div><p>Reading adapter, TCP/IP, registry and power settings...</p></div>';
+        }
 
         const result = await window.netTune.getAllSettings(currentNic);
         setBusy(false);
@@ -902,6 +901,15 @@
         const startTime = Date.now();
         for (let i = 0; i < maxAttempts; i++) {
             if (signal && signal.aborted) return false;
+
+            const linkState = await window.netTune.getLinkStatus(currentNic);
+            if (linkState === 'Disconnected' || linkState === 'Not Present') {
+                if (onProgress) onProgress('waitingForCable', Date.now() - startTime);
+                await new Promise(r => setTimeout(r, intervalMs));
+                i--; // pause attempt counter while unplugged
+                continue;
+            }
+
             try {
                 const res = await window.netTune.benchmark(targetIp, 2);
                 if (res.ok && res.benchmark && res.benchmark.avgLatency > 0) return true;
@@ -988,17 +996,20 @@
 
             /* â•â• TEST QUEUE â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */
             const tests = [
-                // Phase 1: Safe settings (no link drop)
+                // Phase 1 (Instant / No Downtime / High Yield)
                 { cat: 'registry-interface', name: 'TcpNoDelay', targets: ['1'], dropsLink: false, why: 'Disables Nagle algorithm' },
                 { cat: 'registry-interface', name: 'TcpAckFrequency', targets: ['1'], dropsLink: false, why: 'ACK every packet' },
+                { cat: 'netsh', name: 'timestamps', targets: ['disabled'], dropsLink: false, why: 'Removes 12-byte TCP overhead' },
                 { cat: 'registry-interface', name: 'TcpDelAckTicks', targets: ['0'], dropsLink: false, why: 'Eliminates delayed ACK timer' },
+                { cat: 'netsh', name: 'rsc', targets: ['disabled'], dropsLink: false, why: 'Disables coalescing delay' },
+
+                // Phase 2 (System Background)
                 { cat: 'registry-system', name: 'NetworkThrottlingIndex', targets: ['4294967295'], dropsLink: false, why: 'Removes multimedia throttle' },
                 { cat: 'registry-system', name: 'SystemResponsiveness', targets: ['0'], dropsLink: false, why: 'Max network thread priority' },
                 { cat: 'netsh', name: 'autotuninglevel', targets: ['disabled'], dropsLink: false, why: 'Stops variable window sizing' },
                 { cat: 'netsh', name: 'ecncapability', targets: ['disabled'], dropsLink: false, why: 'Removes ECN overhead' },
-                { cat: 'netsh', name: 'rsc', targets: ['disabled'], dropsLink: false, why: 'Disables coalescing delay' },
-                { cat: 'netsh', name: 'timestamps', targets: ['disabled'], dropsLink: false, why: 'Removes 12-byte TCP overhead' },
-                // Phase 2: NIC hardware (may drop link)
+
+                // Phase 3: NIC hardware (may drop link)
                 { cat: 'nic', name: 'Interrupt Moderation', targets: ['Disabled', 'Off'], dropsLink: true, why: 'Stops interrupt batching' },
                 { cat: 'nic', name: 'Flow Control', targets: ['Disabled', 'Off'], dropsLink: true, why: 'Prevents pause frames' },
                 { cat: 'nic', name: 'Energy Efficient Ethernet', targets: ['Disabled', 'Off'], dropsLink: true, why: 'Eliminates wake-up delay' },
@@ -1015,15 +1026,21 @@
                 testNum++;
                 if (signal.aborted) throw new Error('Aborted');
 
-                /* 0 - Show Phase 2 modal once before the first dropsLink test */
+                /* 0 - Check threshold before the first dropsLink test */
                 if (test.dropsLink && phase2Decision === null) {
-                    const nicNames = tests.filter(t => t.dropsLink).map(t => t.name);
-                    updateOptStatus('Phase 2 ready — waiting for confirmation...', Math.round(pct));
-                    phase2Decision = await showPhase2Modal(nicNames);
-                    if (phase2Decision === 'skip') {
-                        addLogEntry('warn', '\u26A1 User chose to skip Phase 2 NIC tests');
+                    if (bestLatency > 0 && bestLatency < 2) {
+                        updateOptStatus('Incredible latency achieved — skipping hardware tests...', Math.round(pct));
+                        addLogEntry('success', '🏆 Ping is under 2ms! Skipping hardware tests to save time.');
+                        phase2Decision = 'skip';
                     } else {
-                        addLogEntry('info', '\u25B6 Proceeding with Phase 2 NIC hardware tests');
+                        const nicNames = tests.filter(t => t.dropsLink).map(t => t.name);
+                        updateOptStatus('Hardware testing ready — waiting for confirmation...', Math.round(pct));
+                        phase2Decision = await showPhase2Modal(nicNames);
+                        if (phase2Decision === 'skip') {
+                            addLogEntry('warn', '⚡ User chose to skip NIC hardware tests');
+                        } else {
+                            addLogEntry('info', '▶ Proceeding with NIC hardware tests...');
+                        }
                     }
                 }
 
@@ -1090,8 +1107,13 @@
                     const up = await waitForNetwork(targetIp, signal, 15, 2000, (attempt, elapsedMs) => {
                         const elapsedSec = Math.round(elapsedMs / 1000);
                         const liveTitle = document.getElementById('opt-live-title');
-                        if (liveTitle) liveTitle.textContent = 'Reconnecting\u2026 attempt ' + attempt + ' / 15 (' + elapsedSec + 's)';
-                        updateOptStatus('Reconnecting\u2026 attempt ' + attempt + ' / 15 (' + elapsedSec + 's)', Math.round(pct + pctStep * 0.3));
+                        if (attempt === 'waitingForCable') {
+                            if (liveTitle) liveTitle.textContent = 'Waiting for cable connection... (' + elapsedSec + 's)';
+                            updateOptStatus('Waiting for cable connection... (' + elapsedSec + 's)', Math.round(pct + pctStep * 0.3));
+                        } else {
+                            if (liveTitle) liveTitle.textContent = 'Reconnecting… attempt ' + attempt + ' / 15 (' + elapsedSec + 's)';
+                            updateOptStatus('Reconnecting… attempt ' + attempt + ' / 15 (' + elapsedSec + 's)', Math.round(pct + pctStep * 0.3));
+                        }
                     });
                     if (signal.aborted) throw new Error('Aborted');
                     if (!up) {
@@ -1153,7 +1175,11 @@
                         await waitForNetwork(targetIp, signal, 15, 2000, (attempt, elapsedMs) => {
                             const elapsedSec = Math.round(elapsedMs / 1000);
                             const liveTitle = document.getElementById('opt-live-title');
-                            if (liveTitle) liveTitle.textContent = 'Reverting\u2026 reconnecting ' + attempt + ' / 15 (' + elapsedSec + 's)';
+                            if (attempt === 'waitingForCable') {
+                                if (liveTitle) liveTitle.textContent = 'Waiting for cable connection... (' + elapsedSec + 's)';
+                            } else {
+                                if (liveTitle) liveTitle.textContent = 'Reverting… reconnecting ' + attempt + ' / 15 (' + elapsedSec + 's)';
+                            }
                         });
                     } else {
                         await new Promise(r => setTimeout(r, 1000));
@@ -1908,17 +1934,34 @@
         dom.panelTitle.textContent = 'Error'; dom.panelCount.textContent = '';
     }
 
-    /* ─── Log ─────────────────────────────────────────────────────── */
+    /* ─── Log (Live HUD Toasts) ─────────────────────────────────────── */
     function addLogEntry(level, message, timestamp) {
-        const time = timestamp ? new Date(timestamp).toLocaleTimeString() : new Date().toLocaleTimeString();
-        const entry = document.createElement('div');
-        entry.className = `log-entry ${level}`;
-        entry.innerHTML = `<span class="log-time">${time}</span><span class="log-msg">${escapeHtml(message)}</span>`;
-        dom.logContent.appendChild(entry);
-        dom.logContent.scrollTop = dom.logContent.scrollHeight;
+        const container = document.getElementById('toast-container');
+        if (!container) return;
+        const toast = document.createElement('div');
+        toast.className = `toast-card ${level}`;
+        toast.innerHTML = `
+            <div>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" class="toast-icon" stroke="currentColor" stroke-width="2">
+                    ${level === 'success' ? '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>' :
+                level === 'error' ? '<circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/>' :
+                    level === 'warn' ? '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>' :
+                        '<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>'}
+                </svg>
+            </div>
+            <div>${escapeHtml(message)}</div>
+        `;
+        container.appendChild(toast);
+        // Fade out after 4s
+        setTimeout(() => toast.classList.add('fade-out'), 4000);
+        // Remove from DOM at 4.3s
+        setTimeout(() => toast.remove(), 4300);
     }
 
-    function clearLog() { dom.logContent.innerHTML = ''; addLogEntry('info', 'Log cleared'); }
+    function clearLog() {
+        const container = document.getElementById('toast-container');
+        if (container) container.innerHTML = '';
+    }
 
     /* ─── Helpers ─────────────────────────────────────────────────── */
     function getBadgeClass(status) {
