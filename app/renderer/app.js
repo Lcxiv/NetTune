@@ -1245,7 +1245,7 @@
     function renderNicTableHTML(props) {
         if (!props || props.length === 0) return '';
 
-        let html = `<div class="mb-16"><div style="margin-bottom:12px;"><h3 style="margin:0; font-size:16px; color:var(--text);">NIC Properties</h3></div><table class="data-table"><thead><tr>
+        let html = `<div class="settings-card"><div style="margin-bottom:12px;"><h3 style="margin:0; font-size:16px; color:var(--text-primary);">NIC Properties</h3></div><table class="data-table"><thead><tr>
             <th>Property</th><th>Current Value</th><th>Edit</th><th>Command</th><th class="th-regedit" title="Open in Registry Editor">Reg</th>
         </tr></thead><tbody>`;
 
@@ -1283,7 +1283,7 @@
     function renderNetshTableHTML(settings) {
         if (!settings || settings.length === 0) return '';
 
-        let html = `<div class="mb-16"><div style="margin-bottom:12px;"><h3 style="margin:0; font-size:16px; color:var(--text);">TCP/IP Tweaks (Netsh)</h3></div><table class="data-table"><thead><tr>
+        let html = `<div class="settings-card"><div style="margin-bottom:12px;"><h3 style="margin:0; font-size:16px; color:var(--text-primary);">TCP/IP Tweaks (Netsh)</h3></div><table class="data-table"><thead><tr>
             <th>Setting</th><th>Current Value</th><th>Edit</th><th>Command</th><th class="th-regedit" title="Open in Registry Editor">Reg</th>
         </tr></thead><tbody>`;
 
@@ -1335,7 +1335,7 @@
     function renderRegistryTableHTML(settings) {
         if (!settings || settings.length === 0) return '';
 
-        let html = `<div class="mb-16"><div style="margin-bottom:12px;"><h3 style="margin:0; font-size:16px; color:var(--text);">Registry & System</h3></div><table class="data-table"><thead><tr>
+        let html = `<div class="settings-card"><div style="margin-bottom:12px;"><h3 style="margin:0; font-size:16px; color:var(--text-primary);">Registry & System</h3></div><table class="data-table"><thead><tr>
             <th>Setting</th><th>Current Value</th><th>Edit</th><th>Command</th><th class="th-regedit" title="Open in Registry Editor">Reg</th>
         </tr></thead><tbody>`;
 
@@ -1374,7 +1374,7 @@
     function renderPowerTableHTML(settings) {
         if (!settings || settings.length === 0) return '';
 
-        let html = `<div class="mb-16"><div style="margin-bottom:12px;"><h3 style="margin:0; font-size:16px; color:var(--text);">Power Management</h3></div><table class="data-table"><thead><tr>
+        let html = `<div class="settings-card"><div style="margin-bottom:12px;"><h3 style="margin:0; font-size:16px; color:var(--text-primary);">Power Management</h3></div><table class="data-table"><thead><tr>
             <th>Setting</th><th>Current Value</th><th>Edit</th><th>Command</th>
         </tr></thead><tbody>`;
 
