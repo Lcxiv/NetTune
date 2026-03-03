@@ -81,6 +81,28 @@
       <span class="version-badge">v2.0</span>
     </div>
     <div class="header-right">
+      <!-- Live Latency Monitor -->
+      <div id="latency-monitor" class="latency-monitor hidden">
+        <div class="latency-spark-wrap">
+          <svg id="latency-sparkline" class="latency-sparkline" viewBox="0 0 120 28" preserveAspectRatio="none">
+            <defs>
+              <linearGradient id="spark-grad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="var(--accent-cyan)" stop-opacity="0.3" />
+                <stop offset="100%" stop-color="var(--accent-cyan)" stop-opacity="0" />
+              </linearGradient>
+            </defs>
+            <path id="spark-fill" d="" fill="url(#spark-grad)" />
+            <polyline id="spark-line" points="" fill="none" stroke="var(--accent-cyan)" stroke-width="1.5"
+              stroke-linejoin="round" stroke-linecap="round" />
+          </svg>
+        </div>
+        <div class="latency-readout">
+          <span id="latency-value" class="latency-value">--</span>
+          <span class="latency-unit">ms</span>
+        </div>
+        <div id="latency-dot" class="latency-dot"></div>
+      </div>
+
       <div id="admin-status" class="admin-chip">
         <span class="chip-dot"></span>
         <span class="chip-label">Checking...</span>
@@ -190,8 +212,7 @@
       </section>
     </div>
 
-    <!-- Live Activity HUD (Toasts) -->
-    <div id="toast-container" class="toast-container"></div>
+
 
     <!-- Floating Apply Bar (hidden until dirty) -->
     <div id="apply-bar" class="apply-bar hidden">

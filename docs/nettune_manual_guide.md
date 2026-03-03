@@ -337,44 +337,54 @@ The `RECOMMENDED` object mirrors the Gaming preset and is used to show star badg
 
 ---
 
-## 7. Auto-Optimizer Engine
+## 7. Network Analyzer (Auto-Optimizer)
 
 **Skill:** `backend-patterns`, `frontend-patterns`
 
 ### How It Works
 
-The optimizer tests 15 settings iteratively:
+The analyzer (previously "Auto-Optimizer") tests 14 settings iteratively with a cinematic 3-zone UI:
 
 1. **Baseline benchmark** — pings target IP, records avg/jitter/score
 2. **Test queue** in two phases:
-   - **Phase 1 (Instant / No Downtime)**: Registry-interface, netsh, and system registry settings.
-   - **Phase 2 (Link-drop risk)**: NIC hardware settings that bounce the adapter. *NOTE: If Phase 1 tests result in < 2ms latency, Phase 2 hardware tests are automatically skipped to save time.*
+   - **Phase 1 (Instant / No Downtime)**: Registry-interface, netsh and system registry settings
+   - **Phase 2 (Link-drop risk)**: NIC hardware settings that bounce the adapter
 3. For each setting:
    - Find it in `allSettings` → resolve target value via `resolveTestValue()`
-   - Skip if already at target
-   - Apply via `setSingleSetting()`
-   - Wait for network. For NIC settings pulling the adapter down, the IPC polls `GetLinkStatus` (checking for 'Disconnected') to intelligently handle physical cable disconnects rather than failing out immediately.
-   - Benchmark again
+   - **If already at target**: probe the inverse value to confirm optimality (benchmarks probe, always reverts to target, marks "Confirmed" or "Sub-optimal")
+   - **If not at target**: apply via `setSingleSetting()`, benchmark, decide keep/revert
+   - Wait for network via `waitForNetwork()` polling `GetLinkStatus` for physical disconnects
    - **Decision**: Keep if `newScore < bestScore`, otherwise revert
-4. **Summary**: reports kept vs reverted count, latency delta
+4. **Summary**: Before/After dashboard with delta badges
 
 ### Key Functions
 
-| Function | Location | Purpose |
-|----------|----------|---------|
-| `startOptimizer()` | app.js L811 | Main optimizer loop |
-| `waitForNetwork()` | app.js L764 | Polls target with 2-ping tests, max 15 attempts |
-| `findSetting()` | app.js L777 | Locates setting object across allSettings categories |
-| `resolveTestValue()` | app.js L797 | Maps target value strings to valid NIC display values |
-| `updateLiveCard()` | app.js L1034 | Shows real-time comparison card during test |
-| `stopOptimizer()` | app.js L1058 | Aborts via `AbortController` |
+| Function | Purpose |
+|----------|---------|
+| `startOptimizer()` | Main analyzer loop |
+| `waitForNetwork()` | Polls target with 2-ping tests, max 15 attempts |
+| `findSetting()` | Locates setting object across allSettings categories |
+| `resolveTestValue()` | Maps target value strings to valid NIC display values |
+| `azShowActive(totalSteps)` | Transitions module from idle to active, builds progress dots, starts timer |
+| `azShowIdle()` | Returns module to idle config state |
+| `azUpdateProgress(step, total, label)` | Updates dot track and step label |
+| `azSetModule(setting, current, probe, ms)` | Populates the comparison columns |
+| `azSetMeasured(ms, delta)` | Updates probe ms and delta display |
+| `azAddTimelineRow(...)` | Inserts a color-coded result row (newest on top) |
+| `renderOptBeforeAfterDashboard()` | Slide-in summary card after completion |
 
-### UI Components
+### UI Architecture — "Signal Probe" 3-Zone Layout
 
-- Progress bar with percentage
-- Live testing card (original vs testing value, baseline vs measured vs delta)
-- Results table (setting, original, tested, baseline, measured, delta, action)
-- Abort button
+**Zone 1 — Progress Header** (`#az-progress`): Segmented dot track (filled/active/empty), step label, elapsed timer (MM:SS)
+
+**Zone 2 — Analysis Module** (`#az-module`): Central card with two states:
+- Idle: centered config form (target IP, pings count, Analyze button)
+- Active: pulsing cyan dot + setting name, side-by-side CURRENT vs PROBING columns with live ms values, baseline/measured/delta stats row
+
+**Zone 3 — Results Timeline** (`#az-timeline`): Compact rows slide in newest-first, color-coded left border:
+- Green = Kept, Red = Reverted, Cyan = Confirmed, Gray = Skipped
+
+**Reconnect overlay**: frosted-glass overlay on the analysis module during NIC bounces with disconnect icon, elapsed timer, state text and amber slow-reconnect warning (>20s)
 
 ---
 
@@ -431,9 +441,10 @@ The `TOOLTIPS` const (app.js L235-335) provides explanations for **~60 settings*
 - **Preset pills**: clickable buttons with emoji icons, glow on active
 - **Data tables**: sticky headers, hover highlights, alternating subtle bg
 - **Floating apply bar**: draggable, fixed bottom center, pending changes popup
-- **Live Activity HUD (Toasts)**: floating stack of timestamped notifications for network operations, replacing the legacy log panel.
+- **Signal Probe Analyzer**: 3-zone layout with progress dots, comparison module and results timeline (`.az-*` classes)
 - **Badges**: success/failed/skipped/willchange with distinct colors
 - **Tooltips**: on hover/focus, positioned above, with arrow pointer
+- **Before/After Dashboard**: slide-in card comparing initial vs final latency/score after optimizer completion
 
 ---
 
@@ -511,7 +522,7 @@ Based on the full review, here's my assessment of your approach and what to prio
 | 3 | **Backup scope expansion** | Data Safety | ✅ JSON snapshot added (netsh+registry) |
 | 4 | **Registry interface rawValue** | Bug Fix | ✅ Added `rawValue` field to PS1 output |
 | 5 | **Netsh setting parsing robustness** | Stability | ✅ Unmapped rows are read-only with lock icon |
-| 6 | **Auto-optimizer NIC bounce handling** | UX | 🔜 Deferred |
+| 6 | **Auto-optimizer NIC bounce handling** | UX | ✅ Reconnect overlay with timer + state |
 | 7 | **Test coverage** | Quality | 🔜 Deferred |
 | 8 | **Backup path inconsistency** | Bug | ✅ Fixed `%APPDATA%` → `%ProgramData%` |
 | 9 | **Remove duplicate tooltips** | Cleanup | ✅ 12 duplicate entries removed |

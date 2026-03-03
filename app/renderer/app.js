@@ -94,6 +94,14 @@
     let dirtySettings = {};
     let activePresetName = null;
 
+    /* ─── Latency Monitor State ───────────────────────────────────── */
+    let latencyInterval = null;
+    let latencyBuffer = [];           // circular buffer of last 20 ping values
+    const LATENCY_MAX_POINTS = 20;
+    const LATENCY_POLL_MS = 3000;
+    let latencyTarget = '1.1.1.1';
+    let latencyPaused = false;
+
     /* ─── Recommended Values (Gaming / Low Latency) ──────────────── */
     const RECOMMENDED = {
         nic: {
@@ -555,6 +563,198 @@
         return map[netshKey] || '';
     }
 
+    /* ─── Latency Monitor ────────────────────────────────────────── */
+    function startLatencyMonitor() {
+        stopLatencyMonitor();
+        latencyPaused = false;
+        latencyBuffer = [];
+        const monitorEl = document.getElementById('latency-monitor');
+        if (monitorEl) {
+            monitorEl.classList.remove('hidden');
+            monitorEl.removeEventListener('click', toggleLatencyPopup);
+            monitorEl.addEventListener('click', toggleLatencyPopup);
+        }
+        // Immediate first ping
+        pingAndRender();
+        latencyInterval = setInterval(pingAndRender, LATENCY_POLL_MS);
+    }
+
+    async function pingAndRender() {
+        if (latencyPaused) return;
+        try {
+            const res = await window.netTune.benchmark(latencyTarget, 2);
+            if (res.ok && res.benchmark && res.benchmark.avgLatency > 0) {
+                const ms = parseFloat(res.benchmark.avgLatency.toFixed(1));
+                latencyBuffer.push(ms);
+                if (latencyBuffer.length > LATENCY_MAX_POINTS) latencyBuffer.shift();
+                updateLatencyUI(ms);
+            } else {
+                updateLatencyUI(null); // offline
+            }
+        } catch {
+            updateLatencyUI(null);
+        }
+    }
+
+    function updateLatencyUI(currentMs) {
+        const valEl = document.getElementById('latency-value');
+        const dotEl = document.getElementById('latency-dot');
+        if (!valEl) return;
+
+        if (currentMs === null) {
+            valEl.textContent = '--';
+            valEl.className = 'latency-value';
+            if (dotEl) dotEl.className = 'latency-dot offline';
+            return;
+        }
+
+        valEl.textContent = currentMs;
+        // Color coding: green < 10ms, amber < 50ms, red >= 50ms
+        if (currentMs < 10) {
+            valEl.className = 'latency-value';
+            if (dotEl) dotEl.className = 'latency-dot';
+        } else if (currentMs < 50) {
+            valEl.className = 'latency-value amber';
+            if (dotEl) dotEl.className = 'latency-dot amber';
+        } else {
+            valEl.className = 'latency-value red';
+            if (dotEl) dotEl.className = 'latency-dot red';
+        }
+
+        renderSparkline(latencyBuffer);
+
+        // Update popup if open
+        const popup = document.getElementById('latency-popup');
+        if (popup && !popup.classList.contains('hidden')) {
+            renderPopupSparkline();
+            updatePopupStats();
+        }
+    }
+
+    function renderSparkline(data) {
+        const lineEl = document.getElementById('spark-line');
+        const fillEl = document.getElementById('spark-fill');
+        if (!lineEl || !fillEl || data.length < 2) {
+            if (lineEl) lineEl.setAttribute('points', '');
+            if (fillEl) fillEl.setAttribute('d', '');
+            return;
+        }
+
+        const w = 120, h = 28, pad = 2;
+        const maxVal = Math.max(...data) * 1.15 || 1; // 15% headroom
+        const minVal = Math.min(...data) * 0.85 || 0;
+        const range = maxVal - minVal || 1;
+
+        const points = data.map((v, i) => {
+            const x = (i / (LATENCY_MAX_POINTS - 1)) * w;
+            const y = h - pad - ((v - minVal) / range) * (h - pad * 2);
+            return `${x.toFixed(1)},${y.toFixed(1)}`;
+        });
+
+        lineEl.setAttribute('points', points.join(' '));
+
+        // Fill path: start at bottom-left, go through data, close at bottom-right
+        const first = points[0].split(',');
+        const last = points[points.length - 1].split(',');
+        fillEl.setAttribute('d',
+            `M${first[0]},${h} L${points.join(' L')} L${last[0]},${h} Z`);
+    }
+
+    function stopLatencyMonitor() {
+        if (latencyInterval) {
+            clearInterval(latencyInterval);
+            latencyInterval = null;
+        }
+    }
+
+    function pauseLatencyMonitor() { latencyPaused = true; }
+    function resumeLatencyMonitor() { latencyPaused = false; }
+
+    function toggleLatencyPopup() {
+        let popup = document.getElementById('latency-popup');
+        if (popup && !popup.classList.contains('hidden')) {
+            popup.classList.add('hidden');
+            return;
+        }
+        if (!popup) {
+            const monitorEl = document.getElementById('latency-monitor');
+            if (!monitorEl) return;
+            popup = document.createElement('div');
+            popup.id = 'latency-popup';
+            popup.className = 'latency-popup';
+            popup.innerHTML = `
+                <div class="latency-popup-header">
+                    <h4>Live Latency Monitor</h4>
+                    <button class="latency-popup-close" title="Close">&times;</button>
+                </div>
+                <div class="latency-popup-graph">
+                    <svg id="latency-popup-svg" viewBox="0 0 308 76" preserveAspectRatio="none">
+                        <defs>
+                            <linearGradient id="popup-spark-grad" x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="0%" stop-color="var(--accent-cyan)" stop-opacity="0.25"/>
+                                <stop offset="100%" stop-color="var(--accent-cyan)" stop-opacity="0"/>
+                            </linearGradient>
+                        </defs>
+                        <path id="popup-spark-fill" d="" fill="url(#popup-spark-grad)" />
+                        <polyline id="popup-spark-line" points="" fill="none" stroke="var(--accent-cyan)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
+                    </svg>
+                </div>
+                <div class="latency-popup-stats">
+                    <div class="latency-stat"><div id="lp-current" class="latency-stat-value">--</div><div class="latency-stat-label">Current</div></div>
+                    <div class="latency-stat"><div id="lp-avg" class="latency-stat-value">--</div><div class="latency-stat-label">Avg</div></div>
+                    <div class="latency-stat"><div id="lp-min" class="latency-stat-value">--</div><div class="latency-stat-label">Min</div></div>
+                    <div class="latency-stat"><div id="lp-max" class="latency-stat-value">--</div><div class="latency-stat-label">Max</div></div>
+                </div>
+            `;
+            monitorEl.appendChild(popup);
+            popup.querySelector('.latency-popup-close').addEventListener('click', (e) => {
+                e.stopPropagation();
+                popup.classList.add('hidden');
+            });
+            // Stop clicks inside popup from toggling
+            popup.addEventListener('click', (e) => e.stopPropagation());
+        }
+        popup.classList.remove('hidden');
+        renderPopupSparkline();
+        updatePopupStats();
+    }
+
+    function renderPopupSparkline() {
+        const lineEl = document.getElementById('popup-spark-line');
+        const fillEl = document.getElementById('popup-spark-fill');
+        if (!lineEl || !fillEl || latencyBuffer.length < 2) return;
+
+        const w = 308, h = 76, pad = 4;
+        const maxVal = Math.max(...latencyBuffer) * 1.15 || 1;
+        const minVal = Math.min(...latencyBuffer) * 0.85 || 0;
+        const range = maxVal - minVal || 1;
+
+        const points = latencyBuffer.map((v, i) => {
+            const x = (i / (LATENCY_MAX_POINTS - 1)) * w;
+            const y = h - pad - ((v - minVal) / range) * (h - pad * 2);
+            return `${x.toFixed(1)},${y.toFixed(1)}`;
+        });
+
+        lineEl.setAttribute('points', points.join(' '));
+        const first = points[0].split(',');
+        const last = points[points.length - 1].split(',');
+        fillEl.setAttribute('d',
+            `M${first[0]},${h} L${points.join(' L')} L${last[0]},${h} Z`);
+    }
+
+    function updatePopupStats() {
+        if (latencyBuffer.length === 0) return;
+        const cur = latencyBuffer[latencyBuffer.length - 1];
+        const avg = (latencyBuffer.reduce((a, b) => a + b, 0) / latencyBuffer.length).toFixed(1);
+        const min = Math.min(...latencyBuffer).toFixed(1);
+        const max = Math.max(...latencyBuffer).toFixed(1);
+        const el = (id) => document.getElementById(id);
+        if (el('lp-current')) el('lp-current').textContent = cur;
+        if (el('lp-avg')) el('lp-avg').textContent = avg;
+        if (el('lp-min')) el('lp-min').textContent = min;
+        if (el('lp-max')) el('lp-max').textContent = max;
+    }
+
     /* ─── Init ────────────────────────────────────────────────────── */
     async function init() {
         isAdmin = await window.netTune.isAdmin();
@@ -589,6 +789,11 @@
         });
 
         window.netTune.onLog((entry) => {
+            // Suppress benchmark toasts from the latency monitor's background pings
+            if (latencyInterval && !latencyPaused && entry.message &&
+                (entry.message.startsWith('Running: Benchmark') || entry.message.startsWith('Benchmark:'))) {
+                return;
+            }
             addLogEntry(entry.level, entry.message, entry.timestamp);
         });
 
@@ -675,7 +880,7 @@
         let firstUpGuid = '';
 
         for (const nic of result.results) {
-            const status = nic.status === 'Up' ? 'ðŸŸ¢' : 'ðŸ”´';
+            const status = nic.status === 'Up' ? '[Up]' : '[--]';
             html += `<option value="${escapeAttr(nic.name)}" data-guid="${escapeAttr(nic.guid || '')}">${status} ${escapeHtml(nic.name)} — ${escapeHtml(nic.description)} (${escapeHtml(nic.linkSpeed || 'N/A')})</option>`;
             if (!firstUpAdapter && nic.status === 'Up') {
                 firstUpAdapter = nic.name;
@@ -701,6 +906,8 @@
     async function loadAllSettings() {
         if (!currentNic) return;
         setBusy(true);
+        // Start latency monitor on first settings load
+        if (!latencyInterval && currentNic) startLatencyMonitor();
         if (activeTab !== 'optimizer') {
             dom.panelTitle.textContent = 'Loading settings...';
             dom.panelContent.innerHTML = '<div class="loading-state"><div class="spinner-lg"></div><p>Reading adapter, TCP/IP, registry and power settings...</p></div>';
@@ -762,133 +969,227 @@
         wireRegeditButtons();
     }
 
-    /* ─── Auto-Optimizer Tab ─────────────────────────────────────── */
+    /* ─── Auto-Optimizer Tab — Signal Probe Analyzer ────────────── */
+    let azElapsedTimer = null;
+    let azStartTime = 0;
+
     function renderOptimizerTab() {
         if (!currentNic) {
-            dom.panelContent.innerHTML = '<div class="empty-state"><p>Select a network adapter to open the Auto-Optimizer</p></div>';
-            dom.panelTitle.textContent = 'Auto-Optimizer'; dom.panelCount.textContent = ''; return;
+            dom.panelContent.innerHTML = '<div class="empty-state"><p>Select a network adapter to open the Analyzer</p></div>';
+            dom.panelTitle.textContent = 'Network Analyzer'; dom.panelCount.textContent = ''; return;
         }
 
-        dom.panelTitle.textContent = 'Auto-Optimizer (Latency Tweaker)';
-        dom.panelCount.textContent = 'Phase 3 Feature';
+        dom.panelTitle.textContent = 'Network Analyzer';
+        dom.panelCount.textContent = '';
 
         const html = `
-            <div class="optimizer-panel">
-                <div class="alert info mb-16">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <circle cx="12" cy="12" r="10" />
-                        <line x1="12" y1="16" x2="12" y2="12" />
-                        <line x1="12" y1="8" x2="12.01" y2="8" />
-                    </svg>
-                    <strong>How it works:</strong> The optimizer tests various network settings iteratively, measuring latency and packet loss to find the best configuration for your specific hardware. Your adapter will briefly disconnect during testing.
-                </div>
-                
-                <div class="optimizer-config">
-                    <div class="opt-field">
-                        <label>Benchmark Target IP</label>
-                        <input type="text" id="opt-target" value="1.1.1.1" placeholder="e.g. 1.1.1.1 or 8.8.8.8" />
+            <div class="az-panel">
+                <!-- Zone 1: Progress Header -->
+                <div id="az-progress" class="az-progress hidden">
+                    <div class="az-progress-track">
+                        <div id="az-dots" class="az-progress-dots"></div>
                     </div>
-                    <div class="opt-field">
-                        <label>Pings per test</label>
-                        <select id="opt-pings">
-                            <option value="15">15 (Fast)</option>
-                            <option value="30" selected>30 (Balanced)</option>
-                            <option value="50">50 (Accurate)</option>
-                        </select>
-                    </div>
-                    <button id="btn-start-optimizer" class="btn btn-primary" style="margin-left: auto;">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <polygon points="5 3 19 12 5 21 5 3" />
-                        </svg>
-                        Start Optimization
-                    </button>
-                    <button id="btn-stop-optimizer" class="btn btn-secondary hidden">Stop</button>
-                </div>
-
-                <div id="opt-progress-container" class="hidden">
-                    <div class="opt-progress-bar"><div id="opt-progress-fill" class="opt-progress-fill"></div></div>
-                    <div class="flex justify-between">
-                        <span id="opt-status-text" class="opt-status">Preparing benchmark...</span>
-                        <span id="opt-status-pct" class="opt-status">0%</span>
+                    <div class="az-progress-info">
+                        <span id="az-step-label" class="az-step-label">Preparing...</span>
+                        <span id="az-timer" class="az-timer">00:00</span>
                     </div>
                 </div>
 
-                <!-- Live testing comparison card -->
-                <div id="opt-live-card" class="hidden" style="margin-top:12px; padding:14px 16px; border-radius:var(--radius-sm); border:1px solid var(--border-subtle); background:var(--surface-secondary);">
-                    <div style="display:flex; align-items:center; gap:8px; margin-bottom:10px;">
-                        <div id="opt-live-spinner" style="width:14px;height:14px;border:2px solid var(--accent);border-right-color:transparent;border-radius:50%;animation:spin .6s linear infinite;"></div>
-                        <span id="opt-live-title" style="font-weight:600;color:var(--text);">Testing...</span>
+                <!-- Zone 2: Analysis Module -->
+                <div id="az-module" class="az-module" data-phase="idle">
+                    <div id="az-idle" class="az-idle">
+                        <div class="az-module-icon">
+                            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="var(--accent-cyan)" stroke-width="1.5">
+                                <circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/><path d="M16 12l-4-4-4 4"/>
+                            </svg>
+                        </div>
+                        <h3 class="az-module-title">Network Performance Analyzer</h3>
+                        <p class="az-module-desc">Benchmarks each setting against your baseline, measuring real latency impact.</p>
+                        <div class="az-config">
+                            <div class="az-config-field">
+                                <label>Target</label>
+                                <input type="text" id="opt-target" value="1.1.1.1" placeholder="1.1.1.1" />
+                            </div>
+                            <div class="az-config-field">
+                                <label>Pings</label>
+                                <select id="opt-pings">
+                                    <option value="15">15</option>
+                                    <option value="30" selected>30</option>
+                                    <option value="50">50</option>
+                                </select>
+                            </div>
+                            <button id="btn-start-optimizer" class="az-btn-start">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <polygon points="5 3 19 12 5 21 5 3"/>
+                                </svg>
+                                Analyze
+                            </button>
+                        </div>
                     </div>
-                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
-                        <div style="padding:8px 12px; border-radius:var(--radius-sm); background:var(--surface-primary); border:1px solid var(--border-subtle);">
-                            <div style="font-size:11px; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.05em;">Original</div>
-                            <div id="opt-live-original" style="font-size:15px; font-weight:600; color:var(--text); margin-top:2px;">--</div>
+
+                    <div id="az-active" class="az-active hidden">
+                        <div class="az-active-header">
+                            <div class="az-pulse-dot"></div>
+                            <span id="az-active-label" class="az-active-label">ANALYZING</span>
+                            <span id="az-active-setting" class="az-active-setting">--</span>
+                            <button id="btn-stop-optimizer" class="az-btn-stop" title="Stop">
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1"/></svg>
+                            </button>
                         </div>
-                        <div style="padding:8px 12px; border-radius:var(--radius-sm); background:var(--surface-primary); border:1px solid var(--accent);">
-                            <div style="font-size:11px; color:var(--accent); text-transform:uppercase; letter-spacing:0.05em;">Testing</div>
-                            <div id="opt-live-testing" style="font-size:15px; font-weight:600; color:var(--accent); margin-top:2px;">--</div>
+                        <div class="az-comparison">
+                            <div class="az-comp-col az-comp-current">
+                                <div class="az-comp-label">CURRENT</div>
+                                <div id="az-cur-value" class="az-comp-value">--</div>
+                                <div id="az-cur-ms" class="az-comp-ms">-- ms</div>
+                            </div>
+                            <div class="az-comp-vs">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="2" opacity="0.5">
+                                    <line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/>
+                                </svg>
+                            </div>
+                            <div class="az-comp-col az-comp-probe">
+                                <div class="az-comp-label">PROBING</div>
+                                <div id="az-prb-value" class="az-comp-value">--</div>
+                                <div id="az-prb-ms" class="az-comp-ms">-- ms</div>
+                            </div>
                         </div>
-                    </div>
-                    <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px; margin-top:10px;">
-                        <div style="text-align:center;">
-                            <div style="font-size:11px; color:var(--text-muted);">Baseline</div>
-                            <div id="opt-live-bl" style="font-size:18px; font-weight:700; color:var(--text);">-- ms</div>
-                        </div>
-                        <div style="text-align:center;">
-                            <div style="font-size:11px; color:var(--text-muted);">Measured</div>
-                            <div id="opt-live-measured" style="font-size:18px; font-weight:700; color:var(--text);">-- ms</div>
-                        </div>
-                        <div style="text-align:center;">
-                            <div style="font-size:11px; color:var(--text-muted);">Delta</div>
-                            <div id="opt-live-delta" style="font-size:18px; font-weight:700;">--</div>
+                        <div class="az-live-stats">
+                            <div class="az-live-stat">
+                                <div class="az-live-stat-value" id="az-baseline-ms">--</div>
+                                <div class="az-live-stat-label">Baseline</div>
+                            </div>
+                            <div class="az-live-stat">
+                                <div class="az-live-stat-value" id="az-measured-ms">--</div>
+                                <div class="az-live-stat-label">Measured</div>
+                            </div>
+                            <div class="az-live-stat">
+                                <div class="az-live-stat-value" id="az-delta-ms">--</div>
+                                <div class="az-live-stat-label">Delta</div>
+                            </div>
                         </div>
                     </div>
                 </div>
 
-                <div id="opt-results-area" class="mt-16 hidden">
-                    <h3>Benchmark Results</h3>
-                    
-                    <div class="opt-baseline mt-8">
-                        <div class="bl-item">
-                            <div class="bl-label">Baseline Avg Latency</div>
-                            <div id="bl-avg" class="bl-num">--</div>
-                        </div>
-                        <div class="bl-item">
-                            <div class="bl-label">Baseline Jitter</div>
-                            <div id="bl-jitter" class="bl-num">--</div>
-                        </div>
-                        <div class="bl-item">
-                            <div class="bl-label">Baseline Score</div>
-                            <div id="bl-score" class="bl-num">--</div>
-                        </div>
+                <!-- Zone 3: Results Timeline -->
+                <div id="az-timeline" class="az-timeline hidden">
+                    <div class="az-timeline-header">
+                        <span class="az-timeline-title">Analysis Results</span>
+                        <span id="az-timeline-count" class="az-timeline-count">0 / 0</span>
                     </div>
-
-                    <div id="opt-results-scroll" style="max-height: 350px; overflow-y: auto; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm);">
-                        <table class="opt-results-table">
-                            <thead>
-                                <tr>
-                                    <th>Setting</th>
-                                    <th>Original</th>
-                                    <th>Tested Value</th>
-                                    <th>Baseline</th>
-                                    <th>Measured</th>
-                                    <th>Delta</th>
-                                    <th>Action</th>
-                                </tr>
-                            </thead>
-                            <tbody id="opt-results-body">
-                                <tr><td colspan="7" class="text-center" style="color:var(--text-muted); font-style:italic;">No tests run yet.</td></tr>
-                            </tbody>
-                        </table>
-                    </div>
+                    <div id="az-timeline-feed" class="az-timeline-feed"></div>
                 </div>
+
+                <div id="opt-results-area"></div>
             </div>
         `;
         dom.panelContent.innerHTML = html;
 
-        // Wire up buttons (using onclick to prevent stacking multiple listeners on re-renders)
         document.getElementById('btn-start-optimizer').onclick = startOptimizer;
-        document.getElementById('btn-stop-optimizer').onclick = stopOptimizer;
+    }
+
+    /* ─── Analyzer UI Helpers ────────────────────────────────────── */
+    function azShowActive(totalSteps) {
+        const idle = document.getElementById('az-idle');
+        const active = document.getElementById('az-active');
+        const progress = document.getElementById('az-progress');
+        const timeline = document.getElementById('az-timeline');
+        if (idle) idle.classList.add('hidden');
+        if (active) active.classList.remove('hidden');
+        if (progress) progress.classList.remove('hidden');
+        if (timeline) timeline.classList.remove('hidden');
+
+        // Build dots
+        const dotsEl = document.getElementById('az-dots');
+        if (dotsEl) {
+            let dots = '';
+            for (let i = 0; i < totalSteps; i++) {
+                dots += '<div class="az-dot" data-index="' + i + '"></div>';
+            }
+            dotsEl.innerHTML = dots;
+        }
+
+        // Wire stop button
+        const stopBtn = document.getElementById('btn-stop-optimizer');
+        if (stopBtn) stopBtn.onclick = stopOptimizer;
+
+        // Start elapsed timer
+        azStartTime = Date.now();
+        if (azElapsedTimer) clearInterval(azElapsedTimer);
+        azElapsedTimer = setInterval(() => {
+            const el = document.getElementById('az-timer');
+            if (!el) return;
+            const sec = Math.floor((Date.now() - azStartTime) / 1000);
+            const m = String(Math.floor(sec / 60)).padStart(2, '0');
+            const s = String(sec % 60).padStart(2, '0');
+            el.textContent = m + ':' + s;
+        }, 1000);
+    }
+
+    function azShowIdle() {
+        const idle = document.getElementById('az-idle');
+        const active = document.getElementById('az-active');
+        const progress = document.getElementById('az-progress');
+        if (idle) idle.classList.remove('hidden');
+        if (active) active.classList.add('hidden');
+        if (progress) progress.classList.add('hidden');
+        if (azElapsedTimer) { clearInterval(azElapsedTimer); azElapsedTimer = null; }
+    }
+
+    function azUpdateProgress(stepIndex, totalSteps, settingName) {
+        // Update dots
+        document.querySelectorAll('.az-dot').forEach((dot, i) => {
+            if (i < stepIndex) dot.className = 'az-dot az-dot-done';
+            else if (i === stepIndex) dot.className = 'az-dot az-dot-active';
+            else dot.className = 'az-dot';
+        });
+        // Update step label
+        const label = document.getElementById('az-step-label');
+        if (label) label.textContent = (stepIndex + 1) + ' / ' + totalSteps + '  ' + settingName;
+        // Update timeline count
+        const count = document.getElementById('az-timeline-count');
+        if (count) count.textContent = stepIndex + ' / ' + totalSteps;
+    }
+
+    function azSetModule(settingName, currentVal, probeVal, baselineMs) {
+        const el = (id) => document.getElementById(id);
+        if (el('az-active-setting')) el('az-active-setting').textContent = settingName;
+        if (el('az-cur-value')) el('az-cur-value').textContent = currentVal;
+        if (el('az-prb-value')) el('az-prb-value').textContent = probeVal;
+        if (el('az-cur-ms')) el('az-cur-ms').textContent = baselineMs + ' ms';
+        if (el('az-prb-ms')) el('az-prb-ms').textContent = '-- ms';
+        if (el('az-baseline-ms')) el('az-baseline-ms').textContent = baselineMs + ' ms';
+        if (el('az-measured-ms')) el('az-measured-ms').textContent = '-- ms';
+        if (el('az-delta-ms')) { el('az-delta-ms').textContent = '--'; el('az-delta-ms').style.color = ''; }
+        if (el('az-active-label')) el('az-active-label').textContent = 'ANALYZING';
+    }
+
+    function azSetMeasured(measuredMs, delta) {
+        const el = (id) => document.getElementById(id);
+        if (el('az-prb-ms')) el('az-prb-ms').textContent = measuredMs + ' ms';
+        if (el('az-measured-ms')) el('az-measured-ms').textContent = measuredMs + ' ms';
+        if (el('az-delta-ms')) {
+            const d = parseFloat(delta);
+            el('az-delta-ms').textContent = (d > 0 ? '+' : '') + delta + 'ms';
+            el('az-delta-ms').style.color = d < 0 ? 'var(--success)' : d > 0 ? 'var(--error)' : 'var(--text-muted)';
+        }
+    }
+
+    function azAddTimelineRow(setting, originalVal, testedVal, baselineStr, measuredStr, deltaHtml, actionHtml, type) {
+        const feed = document.getElementById('az-timeline-feed');
+        if (!feed) return;
+        const borderClass = type === 'kept' ? 'az-row-kept' : type === 'reverted' ? 'az-row-reverted' : type === 'confirmed' ? 'az-row-confirmed' : 'az-row-skip';
+        const row = document.createElement('div');
+        row.className = 'az-row ' + borderClass;
+        row.innerHTML =
+            '<div class="az-row-name">' + escapeHtml(setting) + '</div>' +
+            '<div class="az-row-vals">' + escapeHtml(originalVal) + ' <span class="az-row-arrow">&rarr;</span> ' + escapeHtml(testedVal) + '</div>' +
+            '<div class="az-row-bench">' + escapeHtml(baselineStr) + ' <span class="az-row-arrow">&rarr;</span> ' + measuredStr + '</div>' +
+            '<div class="az-row-delta">' + deltaHtml + '</div>' +
+            '<div class="az-row-action">' + actionHtml + '</div>';
+        // Newest on top
+        feed.insertBefore(row, feed.firstChild);
+        // Animate
+        requestAnimationFrame(() => row.classList.add('az-row-visible'));
     }
 
     /* ─── Auto-Optimizer Engine ────────────────────────────────────── */
@@ -959,23 +1260,17 @@
         const targetIp = document.getElementById('opt-target').value.trim() || '1.1.1.1';
         const pingsNum = parseInt(document.getElementById('opt-pings').value || '30', 10);
 
-        document.getElementById('btn-start-optimizer').classList.add('hidden');
-        document.getElementById('btn-stop-optimizer').classList.remove('hidden');
-        document.getElementById('opt-progress-container').classList.remove('hidden');
-        document.getElementById('opt-results-area').classList.remove('hidden');
-        document.getElementById('opt-results-body').innerHTML = '';
-
         optAbortController = new AbortController();
         const signal = optAbortController.signal;
+        pauseLatencyMonitor();
 
         let bestScore = 0, bestLatency = 0;
         let initialScore = 0, initialLatency = 0;
         let keptCount = 0, revertedCount = 0;
 
         try {
-            /* â•â• BASELINE â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */
-            addLogEntry('info', '\u{1F52C} Auto-Optimizer started \u2014 target: ' + targetIp + ', pings: ' + pingsNum);
-            updateOptStatus('Running baseline benchmark...', 3);
+            /* ══ BASELINE ══════════════════════════════════════════ */
+            addLogEntry('info', 'Analyzer started \u2014 target: ' + targetIp + ', pings: ' + pingsNum);
 
             const baseRes = await window.netTune.benchmark(targetIp, pingsNum);
             if (signal.aborted) throw new Error('Aborted');
@@ -989,27 +1284,17 @@
             bestScore = bl.score; bestLatency = bl.avgLatency;
             initialScore = bl.score; initialLatency = bl.avgLatency;
 
-            document.getElementById('bl-avg').textContent = bl.avgLatency + ' ms';
-            document.getElementById('bl-jitter').textContent = bl.jitter + ' ms';
-            document.getElementById('bl-score').textContent = bl.score;
-            addLogEntry('success', 'Baseline: ' + bl.avgLatency + 'ms avg, ' + bl.jitter + 'ms jitter, score ' + bl.score);
-
-            /* â•â• TEST QUEUE â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */
+            /* ══ TEST QUEUE ══════════════════════════════════════════ */
             const tests = [
-                // Phase 1 (Instant / No Downtime / High Yield)
                 { cat: 'registry-interface', name: 'TcpNoDelay', targets: ['1'], dropsLink: false, why: 'Disables Nagle algorithm' },
                 { cat: 'registry-interface', name: 'TcpAckFrequency', targets: ['1'], dropsLink: false, why: 'ACK every packet' },
                 { cat: 'netsh', name: 'timestamps', targets: ['disabled'], dropsLink: false, why: 'Removes 12-byte TCP overhead' },
                 { cat: 'registry-interface', name: 'TcpDelAckTicks', targets: ['0'], dropsLink: false, why: 'Eliminates delayed ACK timer' },
                 { cat: 'netsh', name: 'rsc', targets: ['disabled'], dropsLink: false, why: 'Disables coalescing delay' },
-
-                // Phase 2 (System Background)
                 { cat: 'registry-system', name: 'NetworkThrottlingIndex', targets: ['4294967295'], dropsLink: false, why: 'Removes multimedia throttle' },
                 { cat: 'registry-system', name: 'SystemResponsiveness', targets: ['0'], dropsLink: false, why: 'Max network thread priority' },
                 { cat: 'netsh', name: 'autotuninglevel', targets: ['disabled'], dropsLink: false, why: 'Stops variable window sizing' },
                 { cat: 'netsh', name: 'ecncapability', targets: ['disabled'], dropsLink: false, why: 'Removes ECN overhead' },
-
-                // Phase 3: NIC hardware (may drop link)
                 { cat: 'nic', name: 'Interrupt Moderation', targets: ['Disabled', 'Off'], dropsLink: true, why: 'Stops interrupt batching' },
                 { cat: 'nic', name: 'Flow Control', targets: ['Disabled', 'Off'], dropsLink: true, why: 'Prevents pause frames' },
                 { cat: 'nic', name: 'Energy Efficient Ethernet', targets: ['Disabled', 'Off'], dropsLink: true, why: 'Eliminates wake-up delay' },
@@ -1017,110 +1302,163 @@
                 { cat: 'nic', name: 'Large Send Offload V2 (IPv6)', targets: ['Disabled', 'Off'], dropsLink: true, why: 'Stops packet batching' },
             ];
 
+            // Show analyzer UI
+            azShowActive(tests.length);
+            azUpdateProgress(0, tests.length, 'Baseline: ' + bl.avgLatency + 'ms');
+
             let pct = 5;
             const pctStep = 90 / tests.length;
             let testNum = 0;
-            let phase2Decision = null; // 'continue' | 'skip' | null (not yet shown)
 
             for (const test of tests) {
-                testNum++;
                 if (signal.aborted) throw new Error('Aborted');
-
-                /* 0 - Check threshold before the first dropsLink test */
-                if (test.dropsLink && phase2Decision === null) {
-                    if (bestLatency > 0 && bestLatency < 2) {
-                        updateOptStatus('Incredible latency achieved — skipping hardware tests...', Math.round(pct));
-                        addLogEntry('success', '🏆 Ping is under 2ms! Skipping hardware tests to save time.');
-                        phase2Decision = 'skip';
-                    } else {
-                        const nicNames = tests.filter(t => t.dropsLink).map(t => t.name);
-                        updateOptStatus('Hardware testing ready — waiting for confirmation...', Math.round(pct));
-                        phase2Decision = await showPhase2Modal(nicNames);
-                        if (phase2Decision === 'skip') {
-                            addLogEntry('warn', '⚡ User chose to skip NIC hardware tests');
-                        } else {
-                            addLogEntry('info', '▶ Proceeding with NIC hardware tests...');
-                        }
-                    }
-                }
-
-                /* 0b - Skip entire dropsLink test if user chose skip */
-                if (test.dropsLink && phase2Decision === 'skip') {
-                    addLogEntry('info', '[' + testNum + '/' + tests.length + '] ' + test.name + ' \u2014 skipped (user)');
-                    addResultRow(test.name, '--', '--', '--', '--', '--',
-                        '<span class="text-muted">\u26A1 Skipped</span>');
-                    pct += pctStep;
-                    updateOptStatus('Skipping ' + test.name + ' (user)', Math.round(pct));
-                    continue;
-                }
+                testNum++;
+                const label = test.name;
 
                 /* 1 - Find setting */
                 const found = findSetting(test.cat, test.name);
                 if (!found) {
-                    addLogEntry('warn', '[' + testNum + '/' + tests.length + '] ' + test.name + ' \u2014 not found, skipping');
+                    addLogEntry('warn', label + ' \u2014 not found, skipping');
+                    azUpdateProgress(testNum, tests.length, label + ' (skipped)');
+                    azAddTimelineRow(label, '--', '--', '--', '--', '--', 'Skipped', 'skip');
                     pct += pctStep;
-                    updateOptStatus('Skipping ' + test.name + ' (not found)', Math.round(pct));
                     continue;
                 }
                 const { setting, editKey } = found;
-                const label = setting.displayName || test.name;
 
                 /* 2 - Resolve target value */
                 const resolvedTarget = resolveTestValue(setting, test.targets);
                 if (!resolvedTarget) {
-                    addLogEntry('warn', '[' + testNum + '/' + tests.length + '] ' + label + ' \u2014 target "' + test.targets.join('|') + '" not valid, skipping');
+                    addLogEntry('warn', label + ' \u2014 target not valid, skipping');
+                    azUpdateProgress(testNum, tests.length, label + ' (skipped)');
+                    azAddTimelineRow(label, setting.value || '--', test.targets.join('|'), '--', '--', '--', 'Skipped', 'skip');
                     pct += pctStep;
                     continue;
                 }
 
-                /* 3 - Already at target? */
+                /* 3 - Already at target? \u2192 probe the inverse */
                 const currentVal = setting.value || '';
                 const rawVal = (setting.rawValue != null) ? String(setting.rawValue) : currentVal;
-                if (currentVal.toLowerCase() === resolvedTarget.toLowerCase()
-                    || rawVal.toLowerCase() === resolvedTarget.toLowerCase()) {
-                    addLogEntry('info', '[' + testNum + '/' + tests.length + '] ' + label + ' = ' + currentVal + ' \u2014 already optimal');
-                    addResultRow(label, currentVal, resolvedTarget, bestLatency + 'ms', '--', '--', '<span class="text-muted">Already set</span>');
+                const alreadyAtTarget = currentVal.toLowerCase() === resolvedTarget.toLowerCase()
+                    || rawVal.toLowerCase() === resolvedTarget.toLowerCase();
+
+                if (alreadyAtTarget) {
+                    const validVals = setting.validValues || [];
+                    let probeVal = validVals.find(v => v.toLowerCase() !== resolvedTarget.toLowerCase());
+                    if (!probeVal) {
+                        const t = resolvedTarget.toLowerCase();
+                        if (t === 'disabled' || t === 'off') probeVal = 'Enabled';
+                        else if (t === 'enabled' || t === 'on') probeVal = 'Disabled';
+                        else if (t === '0') probeVal = '1';
+                        else if (t === '1') probeVal = '0';
+                        else probeVal = null;
+                    }
+
+                    if (!probeVal) {
+                        azUpdateProgress(testNum, tests.length, label + ' (no probe)');
+                        azAddTimelineRow(label, currentVal, resolvedTarget, bestLatency + 'ms', '--', '--', 'No probe', 'skip');
+                        pct += pctStep;
+                        continue;
+                    }
+
+                    // Show probe analysis in module
+                    azUpdateProgress(testNum - 1, tests.length, 'Probing ' + label);
+                    azSetModule(label, resolvedTarget, probeVal + ' (probe)', bestLatency);
+
+                    const probeApplyRes = await window.netTune.setSingleSetting(currentNic, test.cat, editKey, probeVal);
+                    if (signal.aborted) throw new Error('Aborted');
+                    if (!probeApplyRes.ok) {
+                        azUpdateProgress(testNum, tests.length, label + ' (probe failed)');
+                        azAddTimelineRow(label, currentVal, resolvedTarget, bestLatency + 'ms', '--', '--', 'Probe failed', 'skip');
+                        pct += pctStep;
+                        continue;
+                    }
+
+                    if (test.dropsLink) {
+                        showReconnectOverlay(label + ' (probing)');
+                        await waitForNetwork(targetIp, signal, 15, 2000, (attempt, elapsedMs) => {
+                            updateReconnectOverlay(attempt === 'waitingForCable' ? 'waitingForCable' : attempt, elapsedMs);
+                        });
+                        hideReconnectOverlay();
+                        if (signal.aborted) throw new Error('Aborted');
+                    } else {
+                        await new Promise(r => setTimeout(r, 1500));
+                    }
+
+                    const probeBenchRes = await window.netTune.benchmark(targetIp, pingsNum);
+                    if (signal.aborted) throw new Error('Aborted');
+
+                    await window.netTune.setSingleSetting(currentNic, test.cat, editKey, resolvedTarget);
+                    if (test.dropsLink) {
+                        showReconnectOverlay(label + ' (restoring)');
+                        await waitForNetwork(targetIp, signal, 15, 2000, () => { });
+                        hideReconnectOverlay();
+                    } else {
+                        await new Promise(r => setTimeout(r, 1000));
+                    }
+
+                    if (!probeBenchRes.ok || !probeBenchRes.benchmark) {
+                        azUpdateProgress(testNum, tests.length, label);
+                        azAddTimelineRow(label, currentVal, resolvedTarget, bestLatency + 'ms', '--', '--', 'Bench fail', 'skip');
+                        pct += pctStep;
+                        continue;
+                    }
+
+                    const pb = probeBenchRes.benchmark;
+                    const probeDelta = (pb.avgLatency - bestLatency).toFixed(2);
+                    const probeDeltaNum = parseFloat(probeDelta);
+                    const probeDeltaStr = probeDeltaNum > 0 ? '+' + probeDelta + 'ms' : probeDelta + 'ms';
+                    azSetMeasured(pb.avgLatency, probeDelta);
+
+                    if (pb.score >= bestScore) {
+                        azUpdateProgress(testNum, tests.length, label + ' \u2714 confirmed');
+                        azAddTimelineRow(label, resolvedTarget, probeVal,
+                            bestLatency + 'ms', pb.avgLatency + 'ms',
+                            '<span style="color:var(--success);font-weight:700">' + probeDeltaStr + '</span>',
+                            '\u2714 Confirmed', 'confirmed');
+                    } else {
+                        azUpdateProgress(testNum, tests.length, label + ' \u26A0');
+                        azAddTimelineRow(label, resolvedTarget, probeVal,
+                            bestLatency + 'ms', pb.avgLatency + 'ms',
+                            '<span style="color:var(--error);font-weight:700">' + probeDeltaStr + '</span>',
+                            'Sub-optimal', 'reverted');
+                    }
                     pct += pctStep;
                     continue;
                 }
 
                 /* 4 - Show live card + log */
-                updateLiveCard(label, currentVal, resolvedTarget, bestLatency);
-                addLogEntry('info', '[' + testNum + '/' + tests.length + '] Testing: ' + label + ' \u2014 ' + currentVal + ' \u2192 ' + resolvedTarget + ' (' + test.why + ')');
-                updateOptStatus('Testing ' + label + '...', Math.round(pct + pctStep * 0.1));
+                azUpdateProgress(testNum - 1, tests.length, 'Testing ' + label);
+                azSetModule(label, currentVal, resolvedTarget, bestLatency);
+                addLogEntry('info', 'Testing: ' + label + ' \u2014 ' + currentVal + ' \u2192 ' + resolvedTarget);
 
                 /* 5 - Apply */
                 const applyRes = await window.netTune.setSingleSetting(currentNic, test.cat, editKey, resolvedTarget);
                 if (signal.aborted) throw new Error('Aborted');
                 if (!applyRes.ok) {
                     const errMsg = applyRes.errors?.[0] || applyRes.results?.[0]?.message || 'Unknown error';
-                    addLogEntry('error', '  \u2717 Failed to apply: ' + errMsg);
-                    addResultRow(label, currentVal, resolvedTarget, bestLatency + 'ms', '--', '--', '<span class="text-error">Failed</span>');
+                    addLogEntry('error', 'Failed to apply: ' + errMsg);
+                    azAddTimelineRow(label, currentVal, resolvedTarget, bestLatency + 'ms', '--', '--', 'Failed', 'skip');
                     pct += pctStep;
                     continue;
                 }
 
                 /* 6 - Wait for network */
                 if (test.dropsLink) {
-                    updateOptStatus('Reconnecting after ' + label + '...', Math.round(pct + pctStep * 0.3));
-                    addLogEntry('info', '  \u23F3 Waiting for adapter to reconnect...');
+                    showReconnectOverlay(label);
                     const up = await waitForNetwork(targetIp, signal, 15, 2000, (attempt, elapsedMs) => {
-                        const elapsedSec = Math.round(elapsedMs / 1000);
-                        const liveTitle = document.getElementById('opt-live-title');
-                        if (attempt === 'waitingForCable') {
-                            if (liveTitle) liveTitle.textContent = 'Waiting for cable connection... (' + elapsedSec + 's)';
-                            updateOptStatus('Waiting for cable connection... (' + elapsedSec + 's)', Math.round(pct + pctStep * 0.3));
-                        } else {
-                            if (liveTitle) liveTitle.textContent = 'Reconnecting… attempt ' + attempt + ' / 15 (' + elapsedSec + 's)';
-                            updateOptStatus('Reconnecting… attempt ' + attempt + ' / 15 (' + elapsedSec + 's)', Math.round(pct + pctStep * 0.3));
-                        }
+                        updateReconnectOverlay(attempt === 'waitingForCable' ? 'waitingForCable' : attempt, elapsedMs);
                     });
+                    hideReconnectOverlay();
                     if (signal.aborted) throw new Error('Aborted');
                     if (!up) {
-                        addLogEntry('error', '  \u2717 Network didn\'t come back \u2014 reverting');
                         await window.netTune.setSingleSetting(currentNic, test.cat, editKey, rawVal);
-                        await waitForNetwork(targetIp, signal);
-                        addResultRow(label, currentVal, resolvedTarget, bestLatency + 'ms', '--', '--', '<span class="text-error">Network lost</span>');
+                        showReconnectOverlay(label + ' (reverting)');
+                        await waitForNetwork(targetIp, signal, 15, 2000, (attempt, elapsedMs) => {
+                            updateReconnectOverlay(attempt === 'waitingForCable' ? 'waitingForCable' : attempt, elapsedMs);
+                        });
+                        hideReconnectOverlay();
+                        azAddTimelineRow(label, currentVal, resolvedTarget, bestLatency + 'ms', '--', '--', 'Network lost', 'skip');
                         pct += pctStep;
                         continue;
                     }
@@ -1129,14 +1467,13 @@
                 }
 
                 /* 7 - Benchmark */
-                updateOptStatus('Benchmarking ' + label + '...', Math.round(pct + pctStep * 0.6));
                 const benchRes = await window.netTune.benchmark(targetIp, pingsNum);
                 if (signal.aborted) throw new Error('Aborted');
                 if (!benchRes.ok || !benchRes.benchmark) {
-                    addLogEntry('error', '  \u2717 Benchmark failed \u2014 reverting');
+                    addLogEntry('error', 'Benchmark failed \u2014 reverting');
                     await window.netTune.setSingleSetting(currentNic, test.cat, editKey, rawVal);
                     if (test.dropsLink) await waitForNetwork(targetIp, signal);
-                    addResultRow(label, currentVal, resolvedTarget, bestLatency + 'ms', '--', '--', '<span class="text-error">Bench fail</span>');
+                    azAddTimelineRow(label, currentVal, resolvedTarget, bestLatency + 'ms', '--', '--', 'Bench fail', 'skip');
                     pct += pctStep;
                     continue;
                 }
@@ -1145,42 +1482,35 @@
                 const delta = (tb.avgLatency - bestLatency).toFixed(2);
                 const deltaNum = parseFloat(delta);
                 const deltaStr = deltaNum > 0 ? '+' + delta + 'ms' : delta + 'ms';
-                const deltaColor = deltaNum < 0 ? '#22c55e' : deltaNum > 0 ? '#ef4444' : '#888';
-                updateLiveMeasured(tb.avgLatency, delta);
+                const deltaColor = deltaNum < 0 ? 'var(--success)' : deltaNum > 0 ? 'var(--error)' : 'var(--text-muted)';
+                azSetMeasured(tb.avgLatency, delta);
 
                 /* 8 - Decide: keep or revert */
                 if (tb.score < bestScore) {
                     keptCount++;
-                    addLogEntry('success', '  \u2713 KEPT \u2014 ' + tb.avgLatency + 'ms (' + deltaStr + '), score ' + tb.score);
-                    addResultRow(label, currentVal, resolvedTarget, bestLatency + 'ms', tb.avgLatency + 'ms',
+                    azUpdateProgress(testNum, tests.length, label + ' \u2714 kept');
+                    azAddTimelineRow(label, currentVal, resolvedTarget, bestLatency + 'ms', tb.avgLatency + 'ms',
                         '<span style="color:' + deltaColor + ';font-weight:700">' + deltaStr + '</span>',
-                        '<span class="text-success">\u2713 Kept</span>');
+                        '\u2714 Kept', 'kept');
                     bestScore = tb.score;
                     bestLatency = tb.avgLatency;
                     setting.value = resolvedTarget;
                 } else {
                     revertedCount++;
-                    addLogEntry('warn', '  \u21A9 Reverted \u2014 ' + tb.avgLatency + 'ms (' + deltaStr + '), score ' + tb.score + ' \u2265 best ' + bestScore);
-                    addResultRow(label, currentVal, resolvedTarget, bestLatency + 'ms', tb.avgLatency + 'ms',
+                    azUpdateProgress(testNum, tests.length, label + ' \u21A9 reverted');
+                    azAddTimelineRow(label, currentVal, resolvedTarget, bestLatency + 'ms', tb.avgLatency + 'ms',
                         '<span style="color:' + deltaColor + ';font-weight:700">' + deltaStr + '</span>',
-                        '<span class="text-warning">\u21A9 Reverted</span>');
-                    // Revert to original value — log if the revert itself fails (adapter may have changed)
+                        '\u21A9 Reverted', 'reverted');
                     const revertRes = await window.netTune.setSingleSetting(currentNic, test.cat, editKey, rawVal);
                     if (!revertRes.ok) {
-                        addLogEntry('error', '  \u26A0 Revert failed for ' + label + ': ' +
-                            (revertRes.errors?.[0] || revertRes.results?.[0]?.message || 'Unknown'));
+                        addLogEntry('error', 'Revert failed for ' + label);
                     }
                     if (test.dropsLink) {
-                        updateOptStatus('Stabilizing after revert...', Math.round(pct + pctStep * 0.9));
+                        showReconnectOverlay(label + ' (reverting)');
                         await waitForNetwork(targetIp, signal, 15, 2000, (attempt, elapsedMs) => {
-                            const elapsedSec = Math.round(elapsedMs / 1000);
-                            const liveTitle = document.getElementById('opt-live-title');
-                            if (attempt === 'waitingForCable') {
-                                if (liveTitle) liveTitle.textContent = 'Waiting for cable connection... (' + elapsedSec + 's)';
-                            } else {
-                                if (liveTitle) liveTitle.textContent = 'Reverting… reconnecting ' + attempt + ' / 15 (' + elapsedSec + 's)';
-                            }
+                            updateReconnectOverlay(attempt === 'waitingForCable' ? 'waitingForCable' : attempt, elapsedMs);
                         });
+                        hideReconnectOverlay();
                     } else {
                         await new Promise(r => setTimeout(r, 1000));
                     }
@@ -1188,73 +1518,36 @@
                 pct += pctStep;
             }
 
-            /* â•â• SUMMARY â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */
-            const totalDelta = (bestLatency - initialLatency).toFixed(2);
-            const scoreImprovement = (initialScore - bestScore).toFixed(2);
-            updateOptStatus('Complete! ' + keptCount + ' kept, ' + revertedCount + ' reverted', 100);
-            addLogEntry('success', '\u2501\u2501\u2501 Optimization Complete \u2501\u2501\u2501');
-            addLogEntry('success', '  Before: ' + initialLatency + 'ms / score ' + initialScore);
-            addLogEntry('success', '  After:  ' + bestLatency + 'ms / score ' + bestScore);
-            addLogEntry('success', '  Delta:  ' + totalDelta + 'ms latency, ' + scoreImprovement + ' score improvement');
-            addLogEntry('success', '  Kept ' + keptCount + ' changes, reverted ' + revertedCount);
-            document.getElementById('bl-score').textContent = initialScore + ' \u2192 ' + bestScore;
+            /* ══ SUMMARY ══════════════════════════════════════════ */
+            azUpdateProgress(tests.length, tests.length, 'Complete');
+            renderOptBeforeAfterDashboard(initialLatency, bestLatency, initialScore, bestScore, keptCount, revertedCount, tests.length);
             await loadAllSettings();
 
         } catch (err) {
             if (err.message === 'Aborted') {
-                updateOptStatus('Stopped by user.', 0);
-                addLogEntry('warn', 'Optimization stopped by user');
+                addLogEntry('warn', 'Analysis stopped by user');
             } else {
-                updateOptStatus('Error: ' + err.message, 0);
-                addLogEntry('error', 'Optimizer error: ' + err.message);
+                addLogEntry('error', 'Analyzer error: ' + err.message);
             }
         } finally {
-            document.getElementById('opt-live-card')?.classList.add('hidden');
-            document.getElementById('opt-progress-container')?.classList.add('hidden');
-            document.getElementById('btn-start-optimizer').classList.remove('hidden');
-            document.getElementById('btn-stop-optimizer').classList.add('hidden');
+            azShowIdle();
             optAbortController = null;
+            resumeLatencyMonitor();
         }
     }
 
     function addResultRow(setting, originalVal, testedVal, baseline, measured, delta, actionText) {
-        const tbody = document.getElementById('opt-results-body');
-        if (tbody.innerHTML.includes('No tests run yet')) tbody.innerHTML = '';
-        const tr = document.createElement('tr');
-        tr.innerHTML = '<td>' + escapeHtml(setting) + '</td>' +
-            '<td><span class="badge badge-outline">' + escapeHtml(originalVal) + '</span></td>' +
-            '<td><span class="badge badge-outline">' + escapeHtml(testedVal) + '</span></td>' +
-            '<td>' + escapeHtml(String(baseline)) + '</td>' +
-            '<td>' + escapeHtml(String(measured)) + '</td>' +
-            '<td>' + delta + '</td>' +
-            '<td>' + actionText + '</td>';
-        tbody.appendChild(tr);
-        const scrollEl = document.getElementById('opt-results-scroll');
-        if (scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight;
+        // Legacy wrapper \u2014 redirect to timeline
+        const type = actionText.includes('Kept') ? 'kept' : actionText.includes('Reverted') ? 'reverted' : actionText.includes('Confirmed') ? 'confirmed' : 'skip';
+        azAddTimelineRow(setting, originalVal, testedVal, baseline, measured, delta, actionText, type);
     }
 
     function updateLiveCard(settingName, originalVal, testedVal, blLatency) {
-        const card = document.getElementById('opt-live-card');
-        if (!card) return;
-        card.classList.remove('hidden');
-        document.getElementById('opt-live-title').textContent = 'Testing: ' + settingName;
-        document.getElementById('opt-live-original').textContent = originalVal;
-        document.getElementById('opt-live-testing').textContent = testedVal;
-        document.getElementById('opt-live-bl').textContent = blLatency + ' ms';
-        document.getElementById('opt-live-measured').textContent = '... ms';
-        document.getElementById('opt-live-delta').textContent = '...';
-        document.getElementById('opt-live-delta').style.color = '#888';
+        azSetModule(settingName, originalVal, testedVal, blLatency);
     }
 
     function updateLiveMeasured(measuredLatency, delta) {
-        const el = document.getElementById('opt-live-measured');
-        const dEl = document.getElementById('opt-live-delta');
-        if (el) el.textContent = measuredLatency + ' ms';
-        if (dEl) {
-            const d = parseFloat(delta);
-            dEl.textContent = d > 0 ? '+' + delta + 'ms' : delta + 'ms';
-            dEl.style.color = d < 0 ? '#22c55e' : d > 0 ? '#ef4444' : '#888';
-        }
+        azSetMeasured(measuredLatency, delta);
     }
 
     function stopOptimizer() {
@@ -1262,9 +1555,59 @@
     }
 
     function updateOptStatus(text, pct) {
-        document.getElementById('opt-status-text').textContent = text;
-        document.getElementById('opt-status-pct').textContent = pct + '%';
-        document.getElementById('opt-progress-fill').style.width = pct + '%';
+        // Legacy \u2014 now handled by azUpdateProgress
+    }
+
+    /* ─── NIC Reconnect Overlay ─────────────────────────────────── */
+    function showReconnectOverlay(settingName) {
+        const card = document.getElementById('az-module');
+        if (!card) return;
+        hideReconnectOverlay();
+        const ov = document.createElement('div');
+        ov.id = 'opt-reconnect-overlay';
+        ov.className = 'opt-reconnect-overlay';
+        ov.innerHTML = `
+            <div id="opt-rc-icon" class="opt-reconnect-icon">
+                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M1 1l22 22"/>
+                    <path d="M16.72 11.06A10.94 10.94 0 0 1 19 12.55"/>
+                    <path d="M5 12.55a10.94 10.94 0 0 1 5.17-2.39"/>
+                    <path d="M10.71 5.05A16 16 0 0 1 22.56 9"/>
+                    <path d="M1.42 9a15.91 15.91 0 0 1 4.7-2.88"/>
+                    <path d="M8.53 16.11a6 6 0 0 1 6.95 0"/>
+                    <line x1="12" y1="20" x2="12.01" y2="20"/>
+                </svg>
+            </div>
+            <div class="opt-reconnect-label">Adapter bouncing for<br><strong>${escapeHtml(settingName)}</strong></div>
+            <div id="opt-rc-timer" class="opt-reconnect-timer">0s</div>
+            <div id="opt-rc-sub" class="opt-reconnect-sub">Waiting for adapter…</div>
+        `;
+        card.appendChild(ov);
+    }
+
+    function updateReconnectOverlay(state, elapsedMs) {
+        const timer = document.getElementById('opt-rc-timer');
+        const sub = document.getElementById('opt-rc-sub');
+        const icon = document.getElementById('opt-rc-icon');
+        if (!timer) return;
+        const sec = Math.round(elapsedMs / 1000);
+        timer.textContent = sec + 's';
+        if (state === 'waitingForCable') {
+            if (icon) icon.className = 'opt-reconnect-icon';
+            if (sub) { sub.textContent = 'Cable disconnected — waiting…'; sub.className = 'opt-reconnect-sub'; }
+        } else {
+            if (icon) icon.className = 'opt-reconnect-icon reconnecting';
+            if (sub) { sub.textContent = 'Reconnecting… attempt ' + state + ' / 15'; sub.className = 'opt-reconnect-sub'; }
+        }
+        if (sec >= 20 && sub) {
+            sub.textContent += ' — taking longer than expected';
+            sub.className = 'opt-reconnect-sub slow-warning';
+        }
+    }
+
+    function hideReconnectOverlay() {
+        const ov = document.getElementById('opt-reconnect-overlay');
+        if (ov) ov.remove();
     }
 
     /* ─── NIC Properties Table ───────────────────────────────────── */

@@ -88,20 +88,22 @@ The entire UI is a single IIFE — no module system. Key rules:
 
 ---
 
-## Agent 5 — Auto-Optimizer Engine
+## Agent 5 — Network Analyzer Engine
 
 **Skills:** `backend-patterns`, `frontend-patterns`
-**File:** `app/renderer/app.js` — `startOptimizer()` section (~L861-L1065)
+**File:** `app/renderer/app.js` — `startOptimizer()` and `az*` helper functions
 
-The optimizer runs a sequential test loop. Key rules:
+The analyzer uses a "Signal Probe" 3-zone UI (progress dots, comparison module, timeline feed). Key rules:
 - Test queue in `tests[]` array: each entry needs `{ cat, name, targets[], dropsLink, why }`
-- Phase 1 (Instant): registry-interface, registry-system, netsh settings.
-- Phase 2 (System background) / Phase 3 (Link-drop risk): NIC hardware settings that bounce the adapter.
-- **Early Abort Check**: If sub-2ms ping is achieved before Phase 3, hardware tests are auto-skipped.
-- `waitForNetwork()` polls `getLinkStatus()` to wait out physical hardware disconnects (`Disconnected` / `Not Present`), then does 2-ping test validation.
-- After a revert, check `revertRes.ok` and log if it failed (adapter state may be ambiguous)
+- Phase 1 (Instant): registry-interface, registry-system, netsh settings
+- Phase 2 (Link-drop risk): NIC hardware settings that bounce the adapter
+- **Already-set testing**: settings at target get a reverse-probe benchmark to confirm optimality (always reverts to target)
+- `waitForNetwork()` polls `getLinkStatus()` for physical hardware disconnects, then does 2-ping validation
+- After a revert, check `revertRes.ok` and log if it failed
 - Benchmark score formula: `avg + jitter×2 + packetLoss×50` (lower = better)
 - `resolveTestValue()` does fuzzy matching on validValues — always pass an array of aliases as `targets`
+- UI helpers: `azShowActive()`, `azUpdateProgress()`, `azSetModule()`, `azSetMeasured()`, `azAddTimelineRow()`
+- Timeline row types: `kept` (green), `reverted` (red), `confirmed` (cyan), `skip` (gray)
 
 ---
 

@@ -12,6 +12,7 @@
 - [x] #8 — Backup path inconsistency (`%APPDATA%` → `%ProgramData%` in main.js)
 - [x] #9 — Remove duplicate tooltip entries in `TOOLTIPS`
 - [x] #4 — Add `rawValue` field to `Get-InterfaceRegistrySettings` in PS1
+- [x] Adapter status emoji encoding fix (replaced non-ASCII with `[Up]`/`[--]`)
 
 ## Phase C: Stability Fixes
 - [x] #1 — Auto-optimizer error recovery (revert failures now logged)
@@ -27,7 +28,7 @@
 - [x] Update `nettune_manual_guide.md` with accurate section for each fixed item
 
 ## Deferred (Future Session)
-- [ ] #6 — Optimizer NIC bounce UX optimization
+- [x] #6 — Optimizer NIC bounce UX optimization (reconnect overlay)
 - [ ] #7 — Unit tests for PS1 value matching and JSON parsing
 - [ ] #10 — Full config export/import feature
 
@@ -37,3 +38,15 @@
 - [x] Implement sub-2ms ping auto-skip layer for Phase 3 dropsLink checks
 - [x] Implement physical link connection polling to handle disconnected cable exceptions
 - [x] Fix loadAllSettings clearing the Optimizer initialization UI
+
+## Phase 4: Analyzer UI & Features
+- [x] Real-time latency monitor (sparkline in header, clickable popup)
+- [x] Before/After dashboard (slide-in card after optimizer completion)
+- [x] Remove toast notification system (replaced by analyzer feed)
+- [x] Redesign optimizer as "Signal Probe" analyzer with 3-zone layout
+  - [x] Zone 1: Segmented progress dots with elapsed timer
+  - [x] Zone 2: Analysis module (idle config / active comparison)
+  - [x] Zone 3: Color-coded results timeline (newest-first)
+- [x] Optimizer already-set settings now probe the inverse to confirm optimality
+- [ ] Settings export/import feature
+- [ ] Dedicated live monitoring tab with historical latency graph
