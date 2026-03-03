@@ -30,3 +30,10 @@
 - [ ] #6 — Optimizer NIC bounce UX optimization
 - [ ] #7 — Unit tests for PS1 value matching and JSON parsing
 - [ ] #10 — Full config export/import feature
+
+## Phase 3: Optimizer Improvements & Live HUD
+- [x] Migrate static activity log to floating toast notifications (Live Activity HUD)
+- [x] Reorder Optimizer queue to prioritize low risk registry/netsh tweaks
+- [x] Implement sub-2ms ping auto-skip layer for Phase 3 dropsLink checks
+- [x] Implement physical link connection polling to handle disconnected cable exceptions
+- [x] Fix loadAllSettings clearing the Optimizer initialization UI

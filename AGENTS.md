@@ -95,9 +95,10 @@ The entire UI is a single IIFE — no module system. Key rules:
 
 The optimizer runs a sequential test loop. Key rules:
 - Test queue in `tests[]` array: each entry needs `{ cat, name, targets[], dropsLink, why }`
-- Phase 1 (safe, no link drop): registry-interface, registry-system, netsh settings
-- Phase 2 (link-drop risk): NIC hardware settings that bounce the adapter
-- `waitForNetwork()` polls with 2-ping tests, max 15 attempts — only call this when `dropsLink: true`
+- Phase 1 (Instant): registry-interface, registry-system, netsh settings.
+- Phase 2 (System background) / Phase 3 (Link-drop risk): NIC hardware settings that bounce the adapter.
+- **Early Abort Check**: If sub-2ms ping is achieved before Phase 3, hardware tests are auto-skipped.
+- `waitForNetwork()` polls `getLinkStatus()` to wait out physical hardware disconnects (`Disconnected` / `Not Present`), then does 2-ping test validation.
 - After a revert, check `revertRes.ok` and log if it failed (adapter state may be ambiguous)
 - Benchmark score formula: `avg + jitter×2 + packetLoss×50` (lower = better)
 - `resolveTestValue()` does fuzzy matching on validValues — always pass an array of aliases as `targets`
