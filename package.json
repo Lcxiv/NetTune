@@ -1,0 +1,38 @@
+{
+    "name": "nettune",
+    "version": "1.0.0",
+    "description": "Windows NIC Tuner for Low-Latency Gaming",
+    "main": "app/main.js",
+    "scripts": {
+        "start": "electron .",
+        "dev": "electron . --dev",
+        "build": "electron-builder --win"
+    },
+    "author": "",
+    "license": "MIT",
+    "devDependencies": {
+        "electron": "^33.0.0",
+        "electron-builder": "^25.0.0"
+    },
+    "build": {
+        "appId": "com.nettune.app",
+        "productName": "NetTune",
+        "win": {
+            "target": "nsis",
+            "icon": "app/renderer/assets/icon.ico",
+            "requestedExecutionLevel": "requireAdministrator"
+        },
+        "directories": {
+            "output": "dist"
+        },
+        "files": [
+            "app/**/*"
+        ],
+        "extraResources": [
+            {
+                "from": "app/scripts",
+                "to": "scripts"
+            }
+        ]
+    }
+}

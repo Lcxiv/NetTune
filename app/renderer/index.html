@@ -1,0 +1,248 @@
+<!--
+  @file index.html — Main Window Shell
+  @summary Static DOM skeleton. All dynamic content injected by app.js.
+
+  KEY DOM IDs (referenced by app.js)
+    admin-banner          — warning strip (hidden when admin)
+    admin-status          — admin chip in header (chip-label, chip-dot)
+    nic-select            — adapter dropdown
+    btn-refresh           — spin + reload adapter list
+    btn-backup            — trigger backup action
+    btn-restore           — trigger restore action
+    panel-title           — current panel heading (changed by renderer)
+    panel-count           — item count badge next to title
+    panel-content         — main content area (tables injected here)
+    log-content           — activity log scrollable feed
+    btn-clear-log         — clears log-content
+    apply-bar             — floating draggable apply bar (hidden until dirty)
+    apply-bar-text        — apply bar subtitle (set as btn-toggle-pending)
+    btn-toggle-pending    — shows/hides pending-popup
+    pending-popup         — popup listing dirty changes
+    btn-discard           — clears dirty state
+    btn-apply-changes     — applies all dirty changes
+
+  TAB BUTTONS (data-tab attribute drives activeTab state)
+    data-tab="nic"        — NIC Properties
+    data-tab="netsh"      — TCP/IP Tweaks
+    data-tab="registry"   — Registry & System
+    data-tab="power"      — Power Management
+    data-tab="optimizer"  — Auto-Optimize
+
+  TAB COUNTS (populated by loadAllSettings)
+    tab-count-nic / tab-count-netsh / tab-count-registry / tab-count-power
+
+  PRESET PILLS (data-preset attribute)
+    data-preset="Gaming" / "Streaming" / "Default"
+
+  @see nettune_manual_guide.md §5 for full DOM reference
+-->
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NetTune</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+
+<body>
+  <!-- Admin Warning Banner -->
+  <div id="admin-banner" class="admin-banner hidden">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+      <line x1="12" y1="9" x2="12" y2="13" />
+      <line x1="12" y1="17" x2="12.01" y2="17" />
+    </svg>
+    <span>Not running as Administrator. Apply and Restore require elevated privileges. Right-click the app and select
+      <strong>"Run as administrator"</strong>.</span>
+  </div>
+
+  <!-- Header -->
+  <header class="app-header">
+    <div class="header-left">
+      <div class="logo">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="url(#grad)" stroke-width="2">
+          <defs>
+            <linearGradient id="grad" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" style="stop-color:#00d4ff" />
+              <stop offset="100%" style="stop-color:#7b2fff" />
+            </linearGradient>
+          </defs>
+          <path d="M12 2L2 7l10 5 10-5-10-5z" />
+          <path d="M2 17l10 5 10-5" />
+          <path d="M2 12l10 5 10-5" />
+        </svg>
+      </div>
+      <h1>NetTune</h1>
+      <span class="version-badge">v2.0</span>
+    </div>
+    <div class="header-right">
+      <div id="admin-status" class="admin-chip">
+        <span class="chip-dot"></span>
+        <span class="chip-label">Checking...</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="app-main">
+    <!-- Controls Bar -->
+    <section class="controls-bar glass-panel">
+      <div class="control-group">
+        <label for="nic-select">Network Adapter</label>
+        <div class="select-wrapper">
+          <select id="nic-select" disabled>
+            <option value="">Loading adapters...</option>
+          </select>
+          <button id="btn-refresh" class="btn-icon" title="Refresh adapter list">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="23 4 23 10 17 10" />
+              <polyline points="1 20 1 14 7 14" />
+              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Preset Selector -->
+      <div class="control-group preset-group">
+        <label>Preset</label>
+        <div class="preset-pills">
+          <button class="preset-pill" data-preset="Gaming" title="Minimize latency for competitive gaming">
+            <span class="preset-icon">🎮</span> Gaming
+          </button>
+          <button class="preset-pill" data-preset="Streaming" title="Maximize throughput for streaming">
+            <span class="preset-icon">📡</span> Streaming
+          </button>
+          <button class="preset-pill" data-preset="Default" title="Restore Windows defaults">
+            <span class="preset-icon">🔒</span> Default
+          </button>
+        </div>
+      </div>
+
+      <!-- Quick Actions -->
+      <div class="control-group actions-group">
+        <label>Actions</label>
+        <div class="action-buttons">
+          <button id="btn-backup" class="btn btn-secondary btn-sm" disabled title="Save current settings">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
+              <polyline points="17 21 17 13 7 13 7 21" />
+              <polyline points="7 3 7 8 15 8" />
+            </svg>
+            Backup
+          </button>
+          <button id="btn-restore" class="btn btn-warning btn-sm" disabled title="Restore from latest backup">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="1 4 1 10 7 10" />
+              <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
+            </svg>
+            Restore
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab Bar -->
+    <nav class="tab-bar">
+      <button class="tab active" data-tab="manual">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M12 20h9" />
+          <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+        </svg>
+        Manual Tuning
+        <span class="tab-count" id="tab-count-manual"></span>
+      </button>
+      <button class="tab" data-tab="optimizer" id="tab-optimizer">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="10" />
+          <path d="M12 16v-4" />
+          <path d="M12 8h.01" />
+          <path d="M16 12l-4-4-4 4" />
+        </svg>
+        Auto-Optimize
+      </button>
+    </nav>
+
+    <!-- Content Area -->
+    <div class="content-area">
+      <!-- Settings Panel -->
+      <section class="panel-main glass-panel">
+        <div class="panel-header">
+          <h2 id="panel-title">Network Settings</h2>
+          <span id="panel-count" class="count-badge"></span>
+        </div>
+        <div id="panel-content" class="panel-body">
+          <div class="empty-state">
+            <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
+              opacity="0.3">
+              <path d="M12 2L2 7l10 5 10-5-10-5z" />
+              <path d="M2 17l10 5 10-5" />
+              <path d="M2 12l10 5 10-5" />
+            </svg>
+            <p>Select a network adapter to load settings</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Log Panel -->
+      <section class="panel-log glass-panel">
+        <div class="panel-header">
+          <h2>Activity Log</h2>
+          <button id="btn-clear-log" class="btn-text">Clear</button>
+        </div>
+        <div id="log-content" class="log-body">
+          <div class="log-entry info">
+            <span class="log-time">--:--:--</span>
+            <span class="log-msg">Waiting for activity...</span>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Floating Apply Bar (hidden until dirty) -->
+    <div id="apply-bar" class="apply-bar hidden">
+      <div class="drag-handle" title="Drag to move">
+        <svg width="12" height="16" viewBox="0 0 12 16" fill="currentColor">
+          <circle cx="3" cy="2" r="1.5" />
+          <circle cx="9" cy="2" r="1.5" />
+          <circle cx="3" cy="7" r="1.5" />
+          <circle cx="9" cy="7" r="1.5" />
+          <circle cx="3" cy="12" r="1.5" />
+          <circle cx="9" cy="12" r="1.5" />
+        </svg>
+      </div>
+      <div class="apply-bar-info">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="10" />
+          <line x1="12" y1="8" x2="12" y2="12" />
+          <line x1="12" y1="16" x2="12.01" y2="16" />
+        </svg>
+        <button id="btn-toggle-pending" class="pending-toggle">0 changes pending</button>
+      </div>
+
+      <!-- Pending Popup -->
+      <div id="pending-popup" class="pending-popup hidden">
+        <!-- Items injected here by JS -->
+      </div>
+      <div class="apply-bar-actions">
+        <button id="btn-discard" class="btn btn-secondary btn-sm">Discard</button>
+        <button id="btn-apply-changes" class="btn btn-primary btn-sm">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+            <polyline points="22 4 12 14.01 9 11.01" />
+          </svg>
+          Apply Changes
+        </button>
+      </div>
+    </div>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+
+</html>
