@@ -57,7 +57,7 @@
 |------|-------|---------|
 | [main.js](file:///c:/Users/Administrator/.gemini/antigravity/scratch/Network%20Tweaks/app/main.js) | 395 | Electron main process: admin check, PS runner, IPC, window |
 | [preload.js](file:///c:/Users/Administrator/.gemini/antigravity/scratch/Network%20Tweaks/app/preload.js) | 37 | Context bridge exposing `window.netTune` |
-| [app.js](file:///c:/Users/Administrator/.gemini/antigravity/scratch/Network%20Tweaks/app/renderer/app.js) | 1797 | All renderer logic: tabs, presets, optimizer, edits |
+| [app.js](file:///c:/Users/Administrator/.gemini/antigravity/scratch/Network%20Tweaks/app/renderer/app.js) | ~2500 | All renderer logic: tabs, presets, optimizer, edits, export/import |
 | [index.html](file:///c:/Users/Administrator/.gemini/antigravity/scratch/Network%20Tweaks/app/renderer/index.html) | 235 | DOM skeleton: header, controls, tabs, panels, apply bar |
 | [styles.css](file:///c:/Users/Administrator/.gemini/antigravity/scratch/Network%20Tweaks/app/renderer/styles.css) | 1477 | Premium dark theme with glass panels |
 | [net-tune.ps1](file:///c:/Users/Administrator/.gemini/antigravity/scratch/Network%20Tweaks/app/scripts/net-tune.ps1) | 1070 | PowerShell worker: all backend actions |
@@ -192,6 +192,8 @@ Result cached in global `isAdmin`. Apply/Restore/SetSingleSetting/ApplyPreset al
 | `net:openFolder` | `shell.openPath(folderPath)` |
 | `net:getBackupPath` | Returns `%APPDATA%\NetTune\backups` |
 | `net:restartComputer` | Confirmation dialog → `shutdown /r /t 5` |
+| `net:exportSettings` | Save dialog → write `.nettune` JSON to disk |
+| `net:importSettings` | Open dialog → read + validate `.nettune` JSON |
 
 ### Regedit Jump Implementation (L285-318)
 
@@ -236,6 +238,8 @@ Exposes `window.netTune` via `contextBridge.exposeInMainWorld`:
 | `openFolder(path)` | `(string) → Promise` | `net:openFolder` |
 | `getBackupPath()` | `() → Promise` | `net:getBackupPath` |
 | `restartComputer()` | `() → Promise` | `net:restartComputer` |
+| `exportSettings(payload)` | `(object) → Promise` | `net:exportSettings` |
+| `importSettings()` | `() → Promise` | `net:importSettings` |
 | `isAdmin()` | `() → Promise<bool>` | `net:isAdmin` |
 | `onLog(callback)` | `(fn) → void` | Subscribes to `net:log` events |
 | `removeLogListener()` | `() → void` | Removes all `net:log` listeners |
@@ -308,6 +312,9 @@ Each tab renders its own table via dedicated functions:
 | `getNetshValidValues(key)` | Hard-coded dropdown options for netsh settings |
 | `renderDropdown(...)` | `<select>` with recommended option marked |
 | `renderTextInput(...)` | `<input>` with recommended placeholder |
+| `buildExportPayload()` | Serializes `allSettings` into `.nettune` JSON format |
+| `onExportSettings()` | Triggers Save dialog and writes `.nettune` file |
+| `onImportSettings()` | Opens file, diffs imported vs live settings, stages into `dirtySettings` |
 
 ---
 
@@ -343,25 +350,42 @@ The `RECOMMENDED` object mirrors the Gaming preset and is used to show star badg
 
 ### How It Works
 
-The analyzer (previously "Auto-Optimizer") tests 14 settings iteratively with a cinematic 3-zone UI:
+The analyzer (previously "Auto-Optimizer") tests 14 settings using grouped benchmarks with a cinematic 3-zone UI:
 
 1. **Baseline benchmark** — pings target IP, records avg/jitter/score
-2. **Test queue** in two phases:
-   - **Phase 1 (Instant / No Downtime)**: Registry-interface, netsh and system registry settings
-   - **Phase 2 (Link-drop risk)**: NIC hardware settings that bounce the adapter
-3. For each setting:
-   - Find it in `allSettings` → resolve target value via `resolveTestValue()`
-   - **If already at target**: probe the inverse value to confirm optimality (benchmarks probe, always reverts to target, marks "Confirmed" or "Sub-optimal")
-   - **If not at target**: apply via `setSingleSetting()`, benchmark, decide keep/revert
-   - Wait for network via `waitForNetwork()` polling `GetLinkStatus` for physical disconnects
-   - **Decision**: Keep if `newScore < bestScore`, otherwise revert
-4. **Summary**: Before/After dashboard with delta badges
+2. **Grouped test queue** in 4 priority groups:
+   - **Group 1 — TCP Stack**: TcpNoDelay, TcpAckFrequency, TcpDelAckTicks, timestamps (no link drop)
+   - **Group 2 — System Throttle**: NetworkThrottlingIndex, SystemResponsiveness (no link drop)
+   - **Group 3 — TCP Offload**: autotuninglevel, ecncapability, rsc (no link drop)
+   - **Group 4 — NIC Adapter**: Interrupt Moderation, Flow Control, EEE, LSO v4/v6 (drops link)
+3. For each group:
+   - Apply all settings in the group at once
+   - Benchmark once for the entire group
+   - **If group improved** (`newScore < bestScore`): keep all settings, skip individual tests
+   - **If group didn't improve**: revert all, fall back to testing each setting individually
+   - Individual tests: apply → benchmark → keep if improved, revert if not
+   - **Already-at-target settings**: probe the inverse value to confirm optimality
+4. **Summary dashboard**: Before/After latency cards, delta, % change, changes list
+5. **Manual tab highlight**: Settings changed by the optimizer show a cyan left border and ✔ badge when user switches to Manual tab
+
+### Delta Display Logic
+
+- **Normal tests**: negative delta = green ▼ (improvement), positive = red ▲ (worse)
+- **Probe tests**: colors are **inverted** — a worse probe confirms the current setting is optimal → green ▼
+- Directional arrows (▼ better / ▲ worse) make meaning unambiguous
+
+### State Persistence
+
+- `analyzerTimeline[]` stores all timeline row data — re-rendered on tab switch
+- `analyzerSummaryHtml` stores the final dashboard HTML — restored on tab switch
+- `optimizerChangedSettings` Set tracks changed settings for manual tab highlights
+- All state is cleared when a new analysis starts
 
 ### Key Functions
 
 | Function | Purpose |
 |----------|---------|
-| `startOptimizer()` | Main analyzer loop |
+| `startOptimizer()` | Main analyzer loop with grouped testing |
 | `waitForNetwork()` | Polls target with 2-ping tests, max 15 attempts |
 | `findSetting()` | Locates setting object across allSettings categories |
 | `resolveTestValue()` | Maps target value strings to valid NIC display values |
@@ -369,9 +393,9 @@ The analyzer (previously "Auto-Optimizer") tests 14 settings iteratively with a 
 | `azShowIdle()` | Returns module to idle config state |
 | `azUpdateProgress(step, total, label)` | Updates dot track and step label |
 | `azSetModule(setting, current, probe, ms)` | Populates the comparison columns |
-| `azSetMeasured(ms, delta)` | Updates probe ms and delta display |
-| `azAddTimelineRow(...)` | Inserts a color-coded result row (newest on top) |
-| `renderOptBeforeAfterDashboard()` | Slide-in summary card after completion |
+| `azSetMeasured(ms, delta, isProbe)` | Updates probe ms and delta display with context-aware colors |
+| `azAddTimelineRow(...)` | Inserts a color-coded result row (newest on top), persists to `analyzerTimeline` |
+| `renderOptBeforeAfterDashboard(...)` | Summary card with before/after latency, delta, % change and changes list |
 
 ### UI Architecture — "Signal Probe" 3-Zone Layout
 
@@ -384,7 +408,17 @@ The analyzer (previously "Auto-Optimizer") tests 14 settings iteratively with a 
 **Zone 3 — Results Timeline** (`#az-timeline`): Compact rows slide in newest-first, color-coded left border:
 - Green = Kept, Red = Reverted, Cyan = Confirmed, Gray = Skipped
 
+**Summary Dashboard**: Appears after completion with before/after cards, overall delta/percentage and a list of all applied changes
+
 **Reconnect overlay**: frosted-glass overlay on the analysis module during NIC bounces with disconnect icon, elapsed timer, state text and amber slow-reconnect warning (>20s)
+
+### Manual Tab Highlights
+
+After the optimizer finishes, switching to the Manual tab shows all changed settings with:
+- Cyan left border (`row-optimizer-changed` CSS class)
+- ✔ checkmark badge appended to the setting name
+- Subtle background tint that fades over 8 seconds
+- Tracked via `optimizerChangedSettings` Set, cleared on new analysis start
 
 ---
 
@@ -526,7 +560,7 @@ Based on the full review, here's my assessment of your approach and what to prio
 | 7 | **Test coverage** | Quality | 🔜 Deferred |
 | 8 | **Backup path inconsistency** | Bug | ✅ Fixed `%APPDATA%` → `%ProgramData%` |
 | 9 | **Remove duplicate tooltips** | Cleanup | ✅ 12 duplicate entries removed |
-| 10 | **Add export/import for full config** | Feature | 🔜 Deferred |
+| 10 | **Add export/import for full config** | Feature | ✅ Export/Import via `.nettune` JSON files |
 
 ### Phase 3 Accomplishments (Complete)
 

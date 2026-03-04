@@ -18,6 +18,8 @@
  *   openFolder(folderPath)             — open Explorer at path
  *   getBackupPath()                    — returns backup dir path
  *   restartComputer()                  — prompt + shutdown /r
+ *   exportSettings(payload)            — Save dialog → write .nettune JSON
+ *   importSettings()                   — Open dialog → read/validate .nettune JSON
  *   isAdmin()                          — returns boolean
  *   onLog(callback)                    — subscribe to {level, message, timestamp} log stream
  *   removeLogListener()                — unsubscribe
@@ -49,6 +51,8 @@ contextBridge.exposeInMainWorld('netTune', {
     openFolder: (folderPath) => ipcRenderer.invoke('net:openFolder', folderPath),
     getBackupPath: () => ipcRenderer.invoke('net:getBackupPath'),
     restartComputer: () => ipcRenderer.invoke('net:restartComputer'),
+    exportSettings: (payload) => ipcRenderer.invoke('net:exportSettings', payload),
+    importSettings: () => ipcRenderer.invoke('net:importSettings'),
 
     // Admin status
     isAdmin: () => ipcRenderer.invoke('net:isAdmin'),

@@ -27,6 +27,8 @@
  *   net:openFolder           — shell.openPath()
  *   net:getBackupPath        — returns %ProgramData%\NetTune\backups
  *   net:restartComputer      — confirm → shutdown /r /t 5
+ *   net:exportSettings       — Save dialog → write .nettune JSON to disk
+ *   net:importSettings       — Open dialog → read + validate .nettune JSON
  *
  * DEPENDENCIES
  *   electron: app, BrowserWindow, ipcMain, dialog, shell
@@ -41,6 +43,7 @@
 
 const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
 const path = require('path');
+const fs = require('fs');
 const { spawn, execSync } = require('child_process');
 
 /* ───────────────────────────── Globals ───────────────────────────── */
@@ -394,6 +397,71 @@ function registerIpcHandlers() {
             return { ok: true };
         }
         return { ok: false, message: 'Cancelled' };
+    });
+
+    /* ─── Export / Import Settings ──────────────────────────────── */
+
+    ipcMain.handle('net:exportSettings', async (_event, payload) => {
+        try {
+            const { response, filePath } = await dialog.showSaveDialog(mainWindow, {
+                title: 'Export NetTune Settings',
+                defaultPath: `NetTune-${(payload && payload.adapter) || 'config'}.nettune`,
+                filters: [
+                    { name: 'NetTune Config', extensions: ['nettune'] },
+                    { name: 'JSON Files', extensions: ['json'] },
+                    { name: 'All Files', extensions: ['*'] }
+                ]
+            });
+            if (!filePath) {
+                return { ok: false, message: 'Cancelled' };
+            }
+            const json = JSON.stringify(payload, null, 2);
+            fs.writeFileSync(filePath, json, 'utf8');
+            sendLog('success', `Settings exported to ${path.basename(filePath)}`);
+            return { ok: true, path: filePath };
+        } catch (err) {
+            sendLog('error', `Export failed: ${err.message}`);
+            return { ok: false, message: err.message };
+        }
+    });
+
+    ipcMain.handle('net:importSettings', async () => {
+        try {
+            const { filePaths } = await dialog.showOpenDialog(mainWindow, {
+                title: 'Import NetTune Settings',
+                filters: [
+                    { name: 'NetTune Config', extensions: ['nettune'] },
+                    { name: 'JSON Files', extensions: ['json'] },
+                    { name: 'All Files', extensions: ['*'] }
+                ],
+                properties: ['openFile']
+            });
+            if (!filePaths || filePaths.length === 0) {
+                return { ok: false, message: 'Cancelled' };
+            }
+            const raw = fs.readFileSync(filePaths[0], 'utf8');
+            const data = JSON.parse(raw);
+
+            // Basic schema validation
+            if (!data.settings || typeof data.settings !== 'object') {
+                return { ok: false, message: 'Invalid file: missing "settings" object' };
+            }
+            const validCats = ['nic', 'netsh', 'registry-interface', 'registry-system', 'power'];
+            const hasCat = validCats.some(c => data.settings[c] && Object.keys(data.settings[c]).length > 0);
+            if (!hasCat) {
+                return { ok: false, message: 'Invalid file: no recognized setting categories found' };
+            }
+
+            sendLog('info', `Imported config from ${path.basename(filePaths[0])}`);
+            return { ok: true, data, path: filePaths[0] };
+        } catch (err) {
+            if (err instanceof SyntaxError) {
+                sendLog('error', 'Import failed: file is not valid JSON');
+                return { ok: false, message: 'File is not valid JSON' };
+            }
+            sendLog('error', `Import failed: ${err.message}`);
+            return { ok: false, message: err.message };
+        }
     });
 }
 

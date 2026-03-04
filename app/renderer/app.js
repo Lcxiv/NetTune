@@ -46,6 +46,11 @@
      stopOptimizer()          — AbortController.abort()
      Benchmark score: avg + jitter×2 + packetLoss×50  (lower = better)
 
+   EXPORT / IMPORT
+     buildExportPayload()           — serializes allSettings into .nettune JSON format
+     onExportSettings()             — triggers Save dialog and writes .nettune file
+     onImportSettings()             — triggers Open dialog, diffs vs allSettings, stages into dirtySettings
+
    HELPERS
      getCommandString(cat,name,val) — PowerShell command preview string
      tooltipIcon(name)              — inline info icon with bubble
@@ -71,6 +76,8 @@
         btnRefresh: document.getElementById('btn-refresh'),
         btnBackup: document.getElementById('btn-backup'),
         btnRestore: document.getElementById('btn-restore'),
+        btnExport: document.getElementById('btn-export'),
+        btnImport: document.getElementById('btn-import'),
         panelTitle: document.getElementById('panel-title'),
         panelCount: document.getElementById('panel-count'),
         panelContent: document.getElementById('panel-content'),
@@ -93,6 +100,9 @@
 
     let dirtySettings = {};
     let activePresetName = null;
+    let analyzerTimeline = [];
+    let analyzerSummaryHtml = null;
+    let optimizerChangedSettings = new Set();
 
     /* ─── Latency Monitor State ───────────────────────────────────── */
     let latencyInterval = null;
@@ -764,6 +774,8 @@
         dom.btnRefresh.addEventListener('click', loadNics);
         dom.btnBackup.addEventListener('click', onBackup);
         dom.btnRestore.addEventListener('click', onRestore);
+        dom.btnExport.addEventListener('click', onExportSettings);
+        dom.btnImport.addEventListener('click', onImportSettings);
         dom.btnDiscard.addEventListener('click', discardChanges);
         dom.btnApplyChanges.addEventListener('click', applyDirtyChanges);
 
@@ -937,6 +949,10 @@
 
         if (activeTab !== 'optimizer') {
             renderCurrentTab();
+        } else if (optimizerChangedSettings.size > 0) {
+            // Optimizer just finished — manual tab needs to pick up highlights
+            // Don't render now (we're on optimizer tab), but it will render
+            // with highlights when user switches to manual tab
         }
     }
 
@@ -1084,6 +1100,29 @@
         `;
         dom.panelContent.innerHTML = html;
 
+        // Re-render persisted timeline rows
+        if (analyzerTimeline.length > 0) {
+            const timeline = document.getElementById('az-timeline');
+            const feed = document.getElementById('az-timeline-feed');
+            if (timeline && feed) {
+                timeline.classList.remove('hidden');
+                for (const r of analyzerTimeline) {
+                    const row = document.createElement('div');
+                    row.className = 'az-row ' + r.borderClass + ' az-row-visible';
+                    row.innerHTML = r.innerHTML;
+                    feed.appendChild(row);
+                }
+                const count = document.getElementById('az-timeline-count');
+                if (count) count.textContent = analyzerTimeline.length + ' results';
+            }
+        }
+
+        // Re-render persisted summary dashboard
+        if (analyzerSummaryHtml) {
+            const idle = document.getElementById('az-idle');
+            if (idle) idle.innerHTML = analyzerSummaryHtml;
+        }
+
         document.getElementById('btn-start-optimizer').onclick = startOptimizer;
     }
 
@@ -1163,14 +1202,20 @@
         if (el('az-active-label')) el('az-active-label').textContent = 'ANALYZING';
     }
 
-    function azSetMeasured(measuredMs, delta) {
+    function azSetMeasured(measuredMs, delta, isProbe = false) {
         const el = (id) => document.getElementById(id);
         if (el('az-prb-ms')) el('az-prb-ms').textContent = measuredMs + ' ms';
         if (el('az-measured-ms')) el('az-measured-ms').textContent = measuredMs + ' ms';
         if (el('az-delta-ms')) {
             const d = parseFloat(delta);
-            el('az-delta-ms').textContent = (d > 0 ? '+' : '') + delta + 'ms';
-            el('az-delta-ms').style.color = d < 0 ? 'var(--success)' : d > 0 ? 'var(--error)' : 'var(--text-muted)';
+            // For probes: positive delta means probe is worse = current is optimal = GREEN
+            // For normal tests: negative delta means improvement = GREEN
+            const isGood = isProbe ? d > 0 : d < 0;
+            const isBad = isProbe ? d < 0 : d > 0;
+            const color = isGood ? 'var(--success)' : isBad ? 'var(--error)' : 'var(--text-muted)';
+            const arrow = isGood ? ' ▼' : isBad ? ' ▲' : '';
+            el('az-delta-ms').textContent = (d > 0 ? '+' : '') + delta + 'ms' + arrow;
+            el('az-delta-ms').style.color = color;
         }
     }
 
@@ -1178,14 +1223,19 @@
         const feed = document.getElementById('az-timeline-feed');
         if (!feed) return;
         const borderClass = type === 'kept' ? 'az-row-kept' : type === 'reverted' ? 'az-row-reverted' : type === 'confirmed' ? 'az-row-confirmed' : 'az-row-skip';
-        const row = document.createElement('div');
-        row.className = 'az-row ' + borderClass;
-        row.innerHTML =
+        const rowHtml =
             '<div class="az-row-name">' + escapeHtml(setting) + '</div>' +
             '<div class="az-row-vals">' + escapeHtml(originalVal) + ' <span class="az-row-arrow">&rarr;</span> ' + escapeHtml(testedVal) + '</div>' +
             '<div class="az-row-bench">' + escapeHtml(baselineStr) + ' <span class="az-row-arrow">&rarr;</span> ' + measuredStr + '</div>' +
             '<div class="az-row-delta">' + deltaHtml + '</div>' +
             '<div class="az-row-action">' + actionHtml + '</div>';
+
+        // Persist for tab-switch re-rendering
+        analyzerTimeline.push({ borderClass, innerHTML: rowHtml });
+
+        const row = document.createElement('div');
+        row.className = 'az-row ' + borderClass;
+        row.innerHTML = rowHtml;
         // Newest on top
         feed.insertBefore(row, feed.firstChild);
         // Animate
@@ -1256,6 +1306,80 @@
         return targets[0];
     }
 
+    /* ─── Summary Dashboard ─────────────────────────────────────── */
+    function renderOptBeforeAfterDashboard(initialLatency, bestLatency, initialScore, bestScore, keptCount, revertedCount, totalTests) {
+        const delta = (bestLatency - initialLatency).toFixed(2);
+        const deltaNum = parseFloat(delta);
+        const pctChange = initialLatency > 0 ? ((deltaNum / initialLatency) * 100).toFixed(1) : '0.0';
+        const improved = deltaNum < 0;
+        const deltaColor = improved ? 'var(--success)' : deltaNum > 0 ? 'var(--error)' : 'var(--text-muted)';
+        const deltaSign = deltaNum > 0 ? '+' : '';
+        const confirmedCount = analyzerTimeline.filter(r => r.borderClass === 'az-row-confirmed').length;
+
+        // Build kept/confirmed changes list
+        let changesHtml = '';
+        for (const row of analyzerTimeline) {
+            if (row.borderClass === 'az-row-kept' || row.borderClass === 'az-row-confirmed') {
+                const icon = row.borderClass === 'az-row-kept' ? '\u2714' : '\u2714';
+                const label = row.borderClass === 'az-row-kept' ? 'Applied' : 'Confirmed';
+                changesHtml += '<div class="az-summary-change ' + row.borderClass + '">' + row.innerHTML + '</div>';
+            }
+        }
+
+        const html = `
+            <div class="az-summary-dashboard">
+                <div class="az-summary-header">
+                    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="${improved ? 'var(--success)' : 'var(--accent-cyan)'}" stroke-width="1.5">
+                        <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>
+                    </svg>
+                    <h3 class="az-summary-title">Analysis Complete</h3>
+                </div>
+                <div class="az-summary-cards">
+                    <div class="az-summary-card">
+                        <div class="az-summary-card-label">Before</div>
+                        <div class="az-summary-card-value">${initialLatency} ms</div>
+                    </div>
+                    <div class="az-summary-card az-summary-arrow">
+                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="2" opacity="0.5">
+                            <line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/>
+                        </svg>
+                    </div>
+                    <div class="az-summary-card">
+                        <div class="az-summary-card-label">After</div>
+                        <div class="az-summary-card-value" style="color:${deltaColor}">${bestLatency} ms</div>
+                    </div>
+                    <div class="az-summary-card">
+                        <div class="az-summary-card-label">Delta</div>
+                        <div class="az-summary-card-value" style="color:${deltaColor}">${deltaSign}${delta} ms (${deltaSign}${pctChange}%)</div>
+                    </div>
+                </div>
+                <div class="az-summary-stats">
+                    <span class="az-summary-stat">\u2714 ${keptCount} applied</span>
+                    <span class="az-summary-stat">\u2714 ${confirmedCount} confirmed</span>
+                    <span class="az-summary-stat">\u21A9 ${revertedCount} reverted</span>
+                    <span class="az-summary-stat">${totalTests} tested</span>
+                </div>
+                ${changesHtml ? '<div class="az-summary-changes"><div class="az-summary-changes-title">Changes Made</div>' + changesHtml + '</div>' : ''}
+                <button id="btn-start-optimizer" class="az-btn-start" style="margin-top:16px;">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>
+                    </svg>
+                    Run Again
+                </button>
+            </div>
+        `;
+
+        const idle = document.getElementById('az-idle');
+        if (idle) idle.innerHTML = html;
+        analyzerSummaryHtml = html;
+
+        // Re-wire the button
+        const btn = document.getElementById('btn-start-optimizer');
+        if (btn) btn.onclick = startOptimizer;
+
+        addLogEntry('success', 'Analysis complete: ' + initialLatency + 'ms → ' + bestLatency + 'ms (' + deltaSign + delta + 'ms), ' + keptCount + ' changes applied');
+    }
+
     async function startOptimizer() {
         const targetIp = document.getElementById('opt-target').value.trim() || '1.1.1.1';
         const pingsNum = parseInt(document.getElementById('opt-pings').value || '30', 10);
@@ -1263,6 +1387,11 @@
         optAbortController = new AbortController();
         const signal = optAbortController.signal;
         pauseLatencyMonitor();
+
+        // Clear previous analysis state
+        analyzerTimeline = [];
+        analyzerSummaryHtml = null;
+        optimizerChangedSettings = new Set();
 
         let bestScore = 0, bestLatency = 0;
         let initialScore = 0, initialLatency = 0;
@@ -1284,97 +1413,314 @@
             bestScore = bl.score; bestLatency = bl.avgLatency;
             initialScore = bl.score; initialLatency = bl.avgLatency;
 
-            /* ══ TEST QUEUE ══════════════════════════════════════════ */
-            const tests = [
-                { cat: 'registry-interface', name: 'TcpNoDelay', targets: ['1'], dropsLink: false, why: 'Disables Nagle algorithm' },
-                { cat: 'registry-interface', name: 'TcpAckFrequency', targets: ['1'], dropsLink: false, why: 'ACK every packet' },
-                { cat: 'netsh', name: 'timestamps', targets: ['disabled'], dropsLink: false, why: 'Removes 12-byte TCP overhead' },
-                { cat: 'registry-interface', name: 'TcpDelAckTicks', targets: ['0'], dropsLink: false, why: 'Eliminates delayed ACK timer' },
-                { cat: 'netsh', name: 'rsc', targets: ['disabled'], dropsLink: false, why: 'Disables coalescing delay' },
-                { cat: 'registry-system', name: 'NetworkThrottlingIndex', targets: ['4294967295'], dropsLink: false, why: 'Removes multimedia throttle' },
-                { cat: 'registry-system', name: 'SystemResponsiveness', targets: ['0'], dropsLink: false, why: 'Max network thread priority' },
-                { cat: 'netsh', name: 'autotuninglevel', targets: ['disabled'], dropsLink: false, why: 'Stops variable window sizing' },
-                { cat: 'netsh', name: 'ecncapability', targets: ['disabled'], dropsLink: false, why: 'Removes ECN overhead' },
-                { cat: 'nic', name: 'Interrupt Moderation', targets: ['Disabled', 'Off'], dropsLink: true, why: 'Stops interrupt batching' },
-                { cat: 'nic', name: 'Flow Control', targets: ['Disabled', 'Off'], dropsLink: true, why: 'Prevents pause frames' },
-                { cat: 'nic', name: 'Energy Efficient Ethernet', targets: ['Disabled', 'Off'], dropsLink: true, why: 'Eliminates wake-up delay' },
-                { cat: 'nic', name: 'Large Send Offload V2 (IPv4)', targets: ['Disabled', 'Off'], dropsLink: true, why: 'Stops packet batching' },
-                { cat: 'nic', name: 'Large Send Offload V2 (IPv6)', targets: ['Disabled', 'Off'], dropsLink: true, why: 'Stops packet batching' },
+            /* ══ GROUPED TEST QUEUE ══════════════════════════════════ */
+            const groups = [
+                {
+                    name: 'TCP Stack',
+                    settings: [
+                        { cat: 'registry-interface', name: 'TcpNoDelay', targets: ['1'], dropsLink: false, why: 'Disables Nagle algorithm' },
+                        { cat: 'registry-interface', name: 'TcpAckFrequency', targets: ['1'], dropsLink: false, why: 'ACK every packet' },
+                        { cat: 'registry-interface', name: 'TcpDelAckTicks', targets: ['0'], dropsLink: false, why: 'Eliminates delayed ACK timer' },
+                        { cat: 'netsh', name: 'timestamps', targets: ['disabled'], dropsLink: false, why: 'Removes 12-byte TCP overhead' },
+                    ]
+                },
+                {
+                    name: 'System Throttle',
+                    settings: [
+                        { cat: 'registry-system', name: 'NetworkThrottlingIndex', targets: ['4294967295'], dropsLink: false, why: 'Removes multimedia throttle' },
+                        { cat: 'registry-system', name: 'SystemResponsiveness', targets: ['0'], dropsLink: false, why: 'Max network thread priority' },
+                    ]
+                },
+                {
+                    name: 'TCP Offload',
+                    settings: [
+                        { cat: 'netsh', name: 'autotuninglevel', targets: ['disabled'], dropsLink: false, why: 'Stops variable window sizing' },
+                        { cat: 'netsh', name: 'ecncapability', targets: ['disabled'], dropsLink: false, why: 'Removes ECN overhead' },
+                        { cat: 'netsh', name: 'rsc', targets: ['disabled'], dropsLink: false, why: 'Disables coalescing delay' },
+                    ]
+                },
+                {
+                    name: 'NIC Adapter',
+                    settings: [
+                        { cat: 'nic', name: 'Interrupt Moderation', targets: ['Disabled', 'Off'], dropsLink: true, why: 'Stops interrupt batching' },
+                        { cat: 'nic', name: 'Flow Control', targets: ['Disabled', 'Off'], dropsLink: true, why: 'Prevents pause frames' },
+                        { cat: 'nic', name: 'Energy Efficient Ethernet', targets: ['Disabled', 'Off'], dropsLink: true, why: 'Eliminates wake-up delay' },
+                        { cat: 'nic', name: 'Large Send Offload V2 (IPv4)', targets: ['Disabled', 'Off'], dropsLink: true, why: 'Stops packet batching' },
+                        { cat: 'nic', name: 'Large Send Offload V2 (IPv6)', targets: ['Disabled', 'Off'], dropsLink: true, why: 'Stops packet batching' },
+                    ]
+                },
             ];
 
-            // Show analyzer UI
-            azShowActive(tests.length);
-            azUpdateProgress(0, tests.length, 'Baseline: ' + bl.avgLatency + 'ms');
+            // Flatten to count total settings for progress dots
+            const allTests = groups.flatMap(g => g.settings);
+            const totalSettings = allTests.length;
+            azShowActive(totalSettings);
+            azUpdateProgress(0, totalSettings, 'Baseline: ' + bl.avgLatency + 'ms');
 
-            let pct = 5;
-            const pctStep = 90 / tests.length;
-            let testNum = 0;
+            let globalStep = 0;
 
-            for (const test of tests) {
+            for (const group of groups) {
                 if (signal.aborted) throw new Error('Aborted');
-                testNum++;
-                const label = test.name;
+                addLogEntry('info', '\u2500\u2500 Group: ' + group.name + ' (' + group.settings.length + ' settings) \u2500\u2500');
 
-                /* 1 - Find setting */
-                const found = findSetting(test.cat, test.name);
-                if (!found) {
-                    addLogEntry('warn', label + ' \u2014 not found, skipping');
-                    azUpdateProgress(testNum, tests.length, label + ' (skipped)');
-                    azAddTimelineRow(label, '--', '--', '--', '--', '--', 'Skipped', 'skip');
-                    pct += pctStep;
-                    continue;
+                // Resolve all settings in this group
+                const resolved = [];
+                for (const test of group.settings) {
+                    const found = findSetting(test.cat, test.name);
+                    if (!found) {
+                        globalStep++;
+                        azUpdateProgress(globalStep, totalSettings, test.name + ' (skipped)');
+                        azAddTimelineRow(test.name, '--', '--', '--', '--', '--', 'Skipped', 'skip');
+                        continue;
+                    }
+                    const resolvedTarget = resolveTestValue(found.setting, test.targets);
+                    if (!resolvedTarget) {
+                        globalStep++;
+                        azUpdateProgress(globalStep, totalSettings, test.name + ' (skipped)');
+                        azAddTimelineRow(test.name, found.setting.value || '--', test.targets.join('|'), '--', '--', '--', 'Skipped', 'skip');
+                        continue;
+                    }
+
+                    const currentVal = found.setting.value || '';
+                    const rawVal = (found.setting.rawValue != null) ? String(found.setting.rawValue) : currentVal;
+                    const alreadyAtTarget = currentVal.toLowerCase() === resolvedTarget.toLowerCase()
+                        || rawVal.toLowerCase() === resolvedTarget.toLowerCase();
+
+                    resolved.push({ ...test, found, resolvedTarget, currentVal, rawVal, alreadyAtTarget });
                 }
-                const { setting, editKey } = found;
 
-                /* 2 - Resolve target value */
-                const resolvedTarget = resolveTestValue(setting, test.targets);
-                if (!resolvedTarget) {
-                    addLogEntry('warn', label + ' \u2014 target not valid, skipping');
-                    azUpdateProgress(testNum, tests.length, label + ' (skipped)');
-                    azAddTimelineRow(label, setting.value || '--', test.targets.join('|'), '--', '--', '--', 'Skipped', 'skip');
-                    pct += pctStep;
-                    continue;
+                // Separate: already-at-target (probe) vs needs-change
+                const toChange = resolved.filter(r => !r.alreadyAtTarget);
+                const toProbe = resolved.filter(r => r.alreadyAtTarget);
+
+                /* ── Group Apply: batch-apply all settings that need changing ── */
+                if (toChange.length > 0) {
+                    const groupDropsLink = toChange.some(t => t.dropsLink);
+                    const groupLabel = group.name + ' (' + toChange.length + ' changes)';
+
+                    azUpdateProgress(globalStep, totalSettings, 'Testing group: ' + group.name);
+                    azSetModule(group.name, toChange.map(t => t.currentVal).join(', '), toChange.map(t => t.resolvedTarget).join(', '), bestLatency);
+                    addLogEntry('info', 'Batch-applying ' + group.name + ': ' + toChange.map(t => t.name).join(', '));
+
+                    // Apply all settings in the group
+                    let allApplied = true;
+                    for (const t of toChange) {
+                        if (signal.aborted) throw new Error('Aborted');
+                        const r = await window.netTune.setSingleSetting(currentNic, t.cat, t.found.editKey, t.resolvedTarget);
+                        if (!r.ok) {
+                            addLogEntry('warn', t.name + ' failed to apply in group');
+                            allApplied = false;
+                        }
+                    }
+
+                    // Wait for network once (if any setting drops link)
+                    if (groupDropsLink) {
+                        showReconnectOverlay(group.name);
+                        const up = await waitForNetwork(targetIp, signal, 15, 2000, (attempt, elapsedMs) => {
+                            updateReconnectOverlay(attempt === 'waitingForCable' ? 'waitingForCable' : attempt, elapsedMs);
+                        });
+                        hideReconnectOverlay();
+                        if (signal.aborted) throw new Error('Aborted');
+                        if (!up) {
+                            // Revert all and skip group
+                            for (const t of toChange) {
+                                await window.netTune.setSingleSetting(currentNic, t.cat, t.found.editKey, t.rawVal);
+                            }
+                            if (groupDropsLink) {
+                                showReconnectOverlay(group.name + ' (reverting)');
+                                await waitForNetwork(targetIp, signal, 15, 2000, () => { });
+                                hideReconnectOverlay();
+                            }
+                            for (const t of toChange) {
+                                globalStep++;
+                                azAddTimelineRow(t.name, t.currentVal, t.resolvedTarget, bestLatency + 'ms', '--', '--', 'Network lost', 'skip');
+                            }
+                            continue;
+                        }
+                    } else {
+                        await new Promise(r => setTimeout(r, 2000));
+                    }
+
+                    // Benchmark the group
+                    const groupBench = await window.netTune.benchmark(targetIp, pingsNum);
+                    if (signal.aborted) throw new Error('Aborted');
+
+                    if (groupBench.ok && groupBench.benchmark) {
+                        const gb = groupBench.benchmark;
+                        const gDelta = (gb.avgLatency - bestLatency).toFixed(2);
+                        const gDeltaNum = parseFloat(gDelta);
+                        const gDeltaStr = gDeltaNum > 0 ? '+' + gDelta + 'ms' : gDelta + 'ms';
+                        const gDeltaColor = gDeltaNum < 0 ? 'var(--success)' : gDeltaNum > 0 ? 'var(--error)' : 'var(--text-muted)';
+                        azSetMeasured(gb.avgLatency, gDelta, false);
+
+                        if (gb.score < bestScore) {
+                            /* ── Group improved! Keep all ── */
+                            addLogEntry('success', 'Group ' + group.name + ' improved latency: ' + gDeltaStr);
+                            for (const t of toChange) {
+                                globalStep++;
+                                keptCount++;
+                                azUpdateProgress(globalStep, totalSettings, t.name + ' \u2714 kept');
+                                azAddTimelineRow(t.name, t.currentVal, t.resolvedTarget,
+                                    bestLatency + 'ms', gb.avgLatency + 'ms',
+                                    '<span style="color:' + gDeltaColor + ';font-weight:700">' + gDeltaStr + '</span>',
+                                    '\u2714 Kept (group)', 'kept');
+                                t.found.setting.value = t.resolvedTarget;
+                                optimizerChangedSettings.add(t.cat + ':' + t.name);
+                            }
+                            bestScore = gb.score;
+                            bestLatency = gb.avgLatency;
+                        } else {
+                            /* ── Group didn't improve: revert all, test individually ── */
+                            addLogEntry('info', 'Group ' + group.name + ' no improvement (' + gDeltaStr + '), testing individually...');
+
+                            // Revert all
+                            for (const t of toChange) {
+                                await window.netTune.setSingleSetting(currentNic, t.cat, t.found.editKey, t.rawVal);
+                            }
+                            if (groupDropsLink) {
+                                showReconnectOverlay(group.name + ' (reverting)');
+                                await waitForNetwork(targetIp, signal, 15, 2000, (attempt, elapsedMs) => {
+                                    updateReconnectOverlay(attempt === 'waitingForCable' ? 'waitingForCable' : attempt, elapsedMs);
+                                });
+                                hideReconnectOverlay();
+                            } else {
+                                await new Promise(r => setTimeout(r, 1000));
+                            }
+
+                            // Fallback: test each individually
+                            for (const t of toChange) {
+                                if (signal.aborted) throw new Error('Aborted');
+                                globalStep++;
+                                const label = t.name;
+
+                                azUpdateProgress(globalStep - 1, totalSettings, 'Testing ' + label);
+                                azSetModule(label, t.currentVal, t.resolvedTarget, bestLatency);
+                                addLogEntry('info', 'Testing: ' + label + ' \u2014 ' + t.currentVal + ' \u2192 ' + t.resolvedTarget);
+
+                                const applyRes = await window.netTune.setSingleSetting(currentNic, t.cat, t.found.editKey, t.resolvedTarget);
+                                if (signal.aborted) throw new Error('Aborted');
+                                if (!applyRes.ok) {
+                                    azAddTimelineRow(label, t.currentVal, t.resolvedTarget, bestLatency + 'ms', '--', '--', 'Failed', 'skip');
+                                    continue;
+                                }
+
+                                if (t.dropsLink) {
+                                    showReconnectOverlay(label);
+                                    const up = await waitForNetwork(targetIp, signal, 15, 2000, (attempt, elapsedMs) => {
+                                        updateReconnectOverlay(attempt === 'waitingForCable' ? 'waitingForCable' : attempt, elapsedMs);
+                                    });
+                                    hideReconnectOverlay();
+                                    if (signal.aborted) throw new Error('Aborted');
+                                    if (!up) {
+                                        await window.netTune.setSingleSetting(currentNic, t.cat, t.found.editKey, t.rawVal);
+                                        showReconnectOverlay(label + ' (reverting)');
+                                        await waitForNetwork(targetIp, signal, 15, 2000, () => { });
+                                        hideReconnectOverlay();
+                                        azAddTimelineRow(label, t.currentVal, t.resolvedTarget, bestLatency + 'ms', '--', '--', 'Network lost', 'skip');
+                                        continue;
+                                    }
+                                } else {
+                                    await new Promise(r => setTimeout(r, 1500));
+                                }
+
+                                const benchRes = await window.netTune.benchmark(targetIp, pingsNum);
+                                if (signal.aborted) throw new Error('Aborted');
+                                if (!benchRes.ok || !benchRes.benchmark) {
+                                    await window.netTune.setSingleSetting(currentNic, t.cat, t.found.editKey, t.rawVal);
+                                    if (t.dropsLink) await waitForNetwork(targetIp, signal);
+                                    azAddTimelineRow(label, t.currentVal, t.resolvedTarget, bestLatency + 'ms', '--', '--', 'Bench fail', 'skip');
+                                    continue;
+                                }
+
+                                const tb = benchRes.benchmark;
+                                const sDelta = (tb.avgLatency - bestLatency).toFixed(2);
+                                const sDeltaNum = parseFloat(sDelta);
+                                const sDeltaStr = sDeltaNum > 0 ? '+' + sDelta + 'ms' : sDelta + 'ms';
+                                const sDeltaColor = sDeltaNum < 0 ? 'var(--success)' : sDeltaNum > 0 ? 'var(--error)' : 'var(--text-muted)';
+                                azSetMeasured(tb.avgLatency, sDelta, false);
+
+                                if (tb.score < bestScore) {
+                                    keptCount++;
+                                    azUpdateProgress(globalStep, totalSettings, label + ' \u2714 kept');
+                                    azAddTimelineRow(label, t.currentVal, t.resolvedTarget, bestLatency + 'ms', tb.avgLatency + 'ms',
+                                        '<span style="color:' + sDeltaColor + ';font-weight:700">' + sDeltaStr + '</span>',
+                                        '\u2714 Kept', 'kept');
+                                    bestScore = tb.score;
+                                    bestLatency = tb.avgLatency;
+                                    t.found.setting.value = t.resolvedTarget;
+                                    optimizerChangedSettings.add(t.cat + ':' + t.name);
+                                } else {
+                                    revertedCount++;
+                                    azUpdateProgress(globalStep, totalSettings, label + ' \u21A9 reverted');
+                                    azAddTimelineRow(label, t.currentVal, t.resolvedTarget, bestLatency + 'ms', tb.avgLatency + 'ms',
+                                        '<span style="color:' + sDeltaColor + ';font-weight:700">' + sDeltaStr + '</span>',
+                                        '\u21A9 Reverted', 'reverted');
+                                    await window.netTune.setSingleSetting(currentNic, t.cat, t.found.editKey, t.rawVal);
+                                    if (t.dropsLink) {
+                                        showReconnectOverlay(label + ' (reverting)');
+                                        await waitForNetwork(targetIp, signal, 15, 2000, (attempt, elapsedMs) => {
+                                            updateReconnectOverlay(attempt === 'waitingForCable' ? 'waitingForCable' : attempt, elapsedMs);
+                                        });
+                                        hideReconnectOverlay();
+                                    } else {
+                                        await new Promise(r => setTimeout(r, 1000));
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        // Benchmark failed for group — revert all and skip
+                        for (const t of toChange) {
+                            await window.netTune.setSingleSetting(currentNic, t.cat, t.found.editKey, t.rawVal);
+                            globalStep++;
+                            azAddTimelineRow(t.name, t.currentVal, t.resolvedTarget, bestLatency + 'ms', '--', '--', 'Bench fail', 'skip');
+                        }
+                        if (groupDropsLink) {
+                            showReconnectOverlay(group.name + ' (reverting)');
+                            await waitForNetwork(targetIp, signal, 15, 2000, () => { });
+                            hideReconnectOverlay();
+                        }
+                    }
+                } else {
+                    // No settings to change in this group — account for step count
+                    // (probed settings handled below)
                 }
 
-                /* 3 - Already at target? \u2192 probe the inverse */
-                const currentVal = setting.value || '';
-                const rawVal = (setting.rawValue != null) ? String(setting.rawValue) : currentVal;
-                const alreadyAtTarget = currentVal.toLowerCase() === resolvedTarget.toLowerCase()
-                    || rawVal.toLowerCase() === resolvedTarget.toLowerCase();
+                /* ── Probe already-at-target settings ── */
+                for (const t of toProbe) {
+                    if (signal.aborted) throw new Error('Aborted');
+                    globalStep++;
+                    const label = t.name;
 
-                if (alreadyAtTarget) {
-                    const validVals = setting.validValues || [];
-                    let probeVal = validVals.find(v => v.toLowerCase() !== resolvedTarget.toLowerCase());
+                    const validVals = t.found.setting.validValues || [];
+                    let probeVal = validVals.find(v => v.toLowerCase() !== t.resolvedTarget.toLowerCase());
                     if (!probeVal) {
-                        const t = resolvedTarget.toLowerCase();
-                        if (t === 'disabled' || t === 'off') probeVal = 'Enabled';
-                        else if (t === 'enabled' || t === 'on') probeVal = 'Disabled';
-                        else if (t === '0') probeVal = '1';
-                        else if (t === '1') probeVal = '0';
+                        const tv = t.resolvedTarget.toLowerCase();
+                        if (tv === 'disabled' || tv === 'off') probeVal = 'Enabled';
+                        else if (tv === 'enabled' || tv === 'on') probeVal = 'Disabled';
+                        else if (tv === '0') probeVal = '1';
+                        else if (tv === '1') probeVal = '0';
                         else probeVal = null;
                     }
 
                     if (!probeVal) {
-                        azUpdateProgress(testNum, tests.length, label + ' (no probe)');
-                        azAddTimelineRow(label, currentVal, resolvedTarget, bestLatency + 'ms', '--', '--', 'No probe', 'skip');
-                        pct += pctStep;
+                        azUpdateProgress(globalStep, totalSettings, label + ' (no probe)');
+                        azAddTimelineRow(label, t.currentVal, t.resolvedTarget, bestLatency + 'ms', '--', '--', 'No probe', 'skip');
                         continue;
                     }
 
-                    // Show probe analysis in module
-                    azUpdateProgress(testNum - 1, tests.length, 'Probing ' + label);
-                    azSetModule(label, resolvedTarget, probeVal + ' (probe)', bestLatency);
+                    azUpdateProgress(globalStep - 1, totalSettings, 'Probing ' + label);
+                    azSetModule(label, t.resolvedTarget, probeVal + ' (probe)', bestLatency);
 
-                    const probeApplyRes = await window.netTune.setSingleSetting(currentNic, test.cat, editKey, probeVal);
+                    const probeApplyRes = await window.netTune.setSingleSetting(currentNic, t.cat, t.found.editKey, probeVal);
                     if (signal.aborted) throw new Error('Aborted');
                     if (!probeApplyRes.ok) {
-                        azUpdateProgress(testNum, tests.length, label + ' (probe failed)');
-                        azAddTimelineRow(label, currentVal, resolvedTarget, bestLatency + 'ms', '--', '--', 'Probe failed', 'skip');
-                        pct += pctStep;
+                        azUpdateProgress(globalStep, totalSettings, label + ' (probe failed)');
+                        azAddTimelineRow(label, t.currentVal, t.resolvedTarget, bestLatency + 'ms', '--', '--', 'Probe failed', 'skip');
                         continue;
                     }
 
-                    if (test.dropsLink) {
+                    if (t.dropsLink) {
                         showReconnectOverlay(label + ' (probing)');
                         await waitForNetwork(targetIp, signal, 15, 2000, (attempt, elapsedMs) => {
                             updateReconnectOverlay(attempt === 'waitingForCable' ? 'waitingForCable' : attempt, elapsedMs);
@@ -1388,8 +1734,9 @@
                     const probeBenchRes = await window.netTune.benchmark(targetIp, pingsNum);
                     if (signal.aborted) throw new Error('Aborted');
 
-                    await window.netTune.setSingleSetting(currentNic, test.cat, editKey, resolvedTarget);
-                    if (test.dropsLink) {
+                    // Restore original value
+                    await window.netTune.setSingleSetting(currentNic, t.cat, t.found.editKey, t.resolvedTarget);
+                    if (t.dropsLink) {
                         showReconnectOverlay(label + ' (restoring)');
                         await waitForNetwork(targetIp, signal, 15, 2000, () => { });
                         hideReconnectOverlay();
@@ -1398,9 +1745,8 @@
                     }
 
                     if (!probeBenchRes.ok || !probeBenchRes.benchmark) {
-                        azUpdateProgress(testNum, tests.length, label);
-                        azAddTimelineRow(label, currentVal, resolvedTarget, bestLatency + 'ms', '--', '--', 'Bench fail', 'skip');
-                        pct += pctStep;
+                        azUpdateProgress(globalStep, totalSettings, label);
+                        azAddTimelineRow(label, t.currentVal, t.resolvedTarget, bestLatency + 'ms', '--', '--', 'Bench fail', 'skip');
                         continue;
                     }
 
@@ -1408,119 +1754,31 @@
                     const probeDelta = (pb.avgLatency - bestLatency).toFixed(2);
                     const probeDeltaNum = parseFloat(probeDelta);
                     const probeDeltaStr = probeDeltaNum > 0 ? '+' + probeDelta + 'ms' : probeDelta + 'ms';
-                    azSetMeasured(pb.avgLatency, probeDelta);
+                    // For probes: positive delta = probe worse = current is optimal (good = green)
+                    const probeIsGood = probeDeltaNum > 0;
+                    const probeColor = probeIsGood ? 'var(--success)' : probeDeltaNum < 0 ? 'var(--error)' : 'var(--text-muted)';
+                    const probeArrow = probeIsGood ? ' \u25bc' : probeDeltaNum < 0 ? ' \u25b2' : '';
+                    azSetMeasured(pb.avgLatency, probeDelta, true);
 
                     if (pb.score >= bestScore) {
-                        azUpdateProgress(testNum, tests.length, label + ' \u2714 confirmed');
-                        azAddTimelineRow(label, resolvedTarget, probeVal,
+                        azUpdateProgress(globalStep, totalSettings, label + ' \u2714 confirmed');
+                        azAddTimelineRow(label, t.resolvedTarget, probeVal,
                             bestLatency + 'ms', pb.avgLatency + 'ms',
-                            '<span style="color:var(--success);font-weight:700">' + probeDeltaStr + '</span>',
+                            '<span style="color:' + probeColor + ';font-weight:700">' + probeDeltaStr + probeArrow + '</span>',
                             '\u2714 Confirmed', 'confirmed');
                     } else {
-                        azUpdateProgress(testNum, tests.length, label + ' \u26A0');
-                        azAddTimelineRow(label, resolvedTarget, probeVal,
+                        azUpdateProgress(globalStep, totalSettings, label + ' \u26A0');
+                        azAddTimelineRow(label, t.resolvedTarget, probeVal,
                             bestLatency + 'ms', pb.avgLatency + 'ms',
-                            '<span style="color:var(--error);font-weight:700">' + probeDeltaStr + '</span>',
+                            '<span style="color:' + probeColor + ';font-weight:700">' + probeDeltaStr + probeArrow + '</span>',
                             'Sub-optimal', 'reverted');
                     }
-                    pct += pctStep;
-                    continue;
                 }
-
-                /* 4 - Show live card + log */
-                azUpdateProgress(testNum - 1, tests.length, 'Testing ' + label);
-                azSetModule(label, currentVal, resolvedTarget, bestLatency);
-                addLogEntry('info', 'Testing: ' + label + ' \u2014 ' + currentVal + ' \u2192 ' + resolvedTarget);
-
-                /* 5 - Apply */
-                const applyRes = await window.netTune.setSingleSetting(currentNic, test.cat, editKey, resolvedTarget);
-                if (signal.aborted) throw new Error('Aborted');
-                if (!applyRes.ok) {
-                    const errMsg = applyRes.errors?.[0] || applyRes.results?.[0]?.message || 'Unknown error';
-                    addLogEntry('error', 'Failed to apply: ' + errMsg);
-                    azAddTimelineRow(label, currentVal, resolvedTarget, bestLatency + 'ms', '--', '--', 'Failed', 'skip');
-                    pct += pctStep;
-                    continue;
-                }
-
-                /* 6 - Wait for network */
-                if (test.dropsLink) {
-                    showReconnectOverlay(label);
-                    const up = await waitForNetwork(targetIp, signal, 15, 2000, (attempt, elapsedMs) => {
-                        updateReconnectOverlay(attempt === 'waitingForCable' ? 'waitingForCable' : attempt, elapsedMs);
-                    });
-                    hideReconnectOverlay();
-                    if (signal.aborted) throw new Error('Aborted');
-                    if (!up) {
-                        await window.netTune.setSingleSetting(currentNic, test.cat, editKey, rawVal);
-                        showReconnectOverlay(label + ' (reverting)');
-                        await waitForNetwork(targetIp, signal, 15, 2000, (attempt, elapsedMs) => {
-                            updateReconnectOverlay(attempt === 'waitingForCable' ? 'waitingForCable' : attempt, elapsedMs);
-                        });
-                        hideReconnectOverlay();
-                        azAddTimelineRow(label, currentVal, resolvedTarget, bestLatency + 'ms', '--', '--', 'Network lost', 'skip');
-                        pct += pctStep;
-                        continue;
-                    }
-                } else {
-                    await new Promise(r => setTimeout(r, 1500));
-                }
-
-                /* 7 - Benchmark */
-                const benchRes = await window.netTune.benchmark(targetIp, pingsNum);
-                if (signal.aborted) throw new Error('Aborted');
-                if (!benchRes.ok || !benchRes.benchmark) {
-                    addLogEntry('error', 'Benchmark failed \u2014 reverting');
-                    await window.netTune.setSingleSetting(currentNic, test.cat, editKey, rawVal);
-                    if (test.dropsLink) await waitForNetwork(targetIp, signal);
-                    azAddTimelineRow(label, currentVal, resolvedTarget, bestLatency + 'ms', '--', '--', 'Bench fail', 'skip');
-                    pct += pctStep;
-                    continue;
-                }
-
-                const tb = benchRes.benchmark;
-                const delta = (tb.avgLatency - bestLatency).toFixed(2);
-                const deltaNum = parseFloat(delta);
-                const deltaStr = deltaNum > 0 ? '+' + delta + 'ms' : delta + 'ms';
-                const deltaColor = deltaNum < 0 ? 'var(--success)' : deltaNum > 0 ? 'var(--error)' : 'var(--text-muted)';
-                azSetMeasured(tb.avgLatency, delta);
-
-                /* 8 - Decide: keep or revert */
-                if (tb.score < bestScore) {
-                    keptCount++;
-                    azUpdateProgress(testNum, tests.length, label + ' \u2714 kept');
-                    azAddTimelineRow(label, currentVal, resolvedTarget, bestLatency + 'ms', tb.avgLatency + 'ms',
-                        '<span style="color:' + deltaColor + ';font-weight:700">' + deltaStr + '</span>',
-                        '\u2714 Kept', 'kept');
-                    bestScore = tb.score;
-                    bestLatency = tb.avgLatency;
-                    setting.value = resolvedTarget;
-                } else {
-                    revertedCount++;
-                    azUpdateProgress(testNum, tests.length, label + ' \u21A9 reverted');
-                    azAddTimelineRow(label, currentVal, resolvedTarget, bestLatency + 'ms', tb.avgLatency + 'ms',
-                        '<span style="color:' + deltaColor + ';font-weight:700">' + deltaStr + '</span>',
-                        '\u21A9 Reverted', 'reverted');
-                    const revertRes = await window.netTune.setSingleSetting(currentNic, test.cat, editKey, rawVal);
-                    if (!revertRes.ok) {
-                        addLogEntry('error', 'Revert failed for ' + label);
-                    }
-                    if (test.dropsLink) {
-                        showReconnectOverlay(label + ' (reverting)');
-                        await waitForNetwork(targetIp, signal, 15, 2000, (attempt, elapsedMs) => {
-                            updateReconnectOverlay(attempt === 'waitingForCable' ? 'waitingForCable' : attempt, elapsedMs);
-                        });
-                        hideReconnectOverlay();
-                    } else {
-                        await new Promise(r => setTimeout(r, 1000));
-                    }
-                }
-                pct += pctStep;
             }
 
             /* ══ SUMMARY ══════════════════════════════════════════ */
-            azUpdateProgress(tests.length, tests.length, 'Complete');
-            renderOptBeforeAfterDashboard(initialLatency, bestLatency, initialScore, bestScore, keptCount, revertedCount, tests.length);
+            azUpdateProgress(totalSettings, totalSettings, 'Complete');
+            renderOptBeforeAfterDashboard(initialLatency, bestLatency, initialScore, bestScore, keptCount, revertedCount, totalSettings);
             await loadAllSettings();
 
         } catch (err) {
@@ -1623,9 +1881,10 @@
             const isDirty = dirtySettings[dirtyKey] !== undefined;
             const dirtyVal = isDirty ? dirtySettings[dirtyKey].newValue : null;
             const effectiveVal = isDirty ? dirtyVal : p.value;
+            const isOptChanged = optimizerChangedSettings.has('nic:' + p.displayName);
             const cmdStr = getCommandString('nic', p.displayName, effectiveVal || p.value);
 
-            html += `<tr class="${isDirty ? 'row-dirty' : ''}">
+            html += `<tr class="${isDirty ? 'row-dirty' : isOptChanged ? 'row-optimizer-changed' : ''}">
                 <td>
                     <div class="prop-header">
                         <span class="prop-name">${escapeHtml(p.displayName)}</span>
@@ -1668,7 +1927,8 @@
             const validValues = isMapped ? getNetshValidValues(s.netshKey) : [];
             const cmdStr = isMapped ? getCommandString('netsh', editKey, effectiveVal || s.value) : '—';
             const tooltipName = s.displayName;
-            const rowClass = isDirty ? 'row-dirty' : (!isMapped ? 'row-readonly' : '');
+            const isOptChanged = optimizerChangedSettings.has('netsh:' + editKey);
+            const rowClass = isDirty ? 'row-dirty' : isOptChanged ? 'row-optimizer-changed' : (!isMapped ? 'row-readonly' : '');
 
             html += `<tr class="${rowClass}">
                 <td>
@@ -1716,7 +1976,9 @@
             const effectiveVal = isDirty ? dirtyVal : rawVal;
             const cmdStr = getCommandString(s.category, s.displayName, effectiveVal || '0');
 
-            html += `<tr class="${isDirty ? 'row-dirty' : ''}">
+            const isOptChanged = optimizerChangedSettings.has(s.category + ':' + s.displayName);
+
+            html += `<tr class="${isDirty ? 'row-dirty' : isOptChanged ? 'row-optimizer-changed' : ''}">
                 <td>
                     <div class="prop-header">
                         <span class="prop-name">${escapeHtml(s.displayName)}</span>
@@ -2192,10 +2454,184 @@
         const hasNic = !!dom.nicSelect.value;
         dom.btnBackup.disabled = !hasNic || busy;
         dom.btnRestore.disabled = !hasNic || busy;
+        dom.btnExport.disabled = !hasNic || busy;
+        dom.btnImport.disabled = !hasNic || busy;
         dom.btnRefresh.disabled = busy;
     }
 
     function setBusy(isBusy) { busy = isBusy; updateButtonStates(); }
+
+    /* ─── Export / Import Settings ───────────────────────────────── */
+
+    function buildExportPayload() {
+        const settings = {};
+
+        // NIC — flat map: displayName → value
+        settings.nic = {};
+        for (const s of allSettings.nic) {
+            settings.nic[s.displayName] = s.value || '';
+        }
+
+        // Netsh — flat map: netshKey → value (skip unmapped read-only entries)
+        settings.netsh = {};
+        for (const s of allSettings.netsh) {
+            const key = s.netshKey || s.displayName;
+            settings.netsh[key] = s.value || '';
+        }
+
+        // Registry interface — flat map: displayName → rawValue string
+        settings['registry-interface'] = {};
+        for (const s of allSettings['registry-interface']) {
+            const raw = s.rawValue !== undefined && s.rawValue !== null ? String(s.rawValue) : '';
+            settings['registry-interface'][s.displayName] = raw;
+        }
+
+        // Registry system — flat map: displayName → rawValue string
+        settings['registry-system'] = {};
+        for (const s of allSettings['registry-system']) {
+            const raw = s.rawValue !== undefined && s.rawValue !== null ? String(s.rawValue) : '';
+            settings['registry-system'][s.displayName] = raw;
+        }
+
+        // Power — flat map: displayName → value
+        settings.power = {};
+        for (const s of allSettings.power) {
+            settings.power[s.displayName] = s.value || '';
+        }
+
+        return {
+            version: '1.0',
+            app: 'NetTune',
+            exportedAt: new Date().toISOString(),
+            adapter: currentNic,
+            settings
+        };
+    }
+
+    async function onExportSettings() {
+        if (!currentNic) { addLogEntry('warn', 'Select a network adapter first.'); return; }
+        if (allSettings.nic.length === 0) { addLogEntry('warn', 'Settings not loaded yet.'); return; }
+
+        setBusy(true);
+        const payload = buildExportPayload();
+        const result = await window.netTune.exportSettings(payload);
+        setBusy(false);
+
+        if (result.ok) {
+            addLogEntry('success', `Settings exported to ${result.path}`);
+        } else if (result.message !== 'Cancelled') {
+            addLogEntry('error', `Export failed: ${result.message}`);
+        }
+    }
+
+    async function onImportSettings() {
+        if (!currentNic) { addLogEntry('warn', 'Select a network adapter first.'); return; }
+        if (allSettings.nic.length === 0) { addLogEntry('warn', 'Settings not loaded yet.'); return; }
+
+        const result = await window.netTune.importSettings();
+        if (!result.ok) {
+            if (result.message !== 'Cancelled') {
+                addLogEntry('error', `Import failed: ${result.message}`);
+            }
+            return;
+        }
+
+        const imported = result.data.settings;
+        dirtySettings = {};
+        let changeCount = 0;
+
+        // 1. NIC properties
+        if (imported.nic) {
+            for (const [propName, targetVal] of Object.entries(imported.nic)) {
+                const match = allSettings.nic.find(s => s.displayName === propName);
+                if (!match) continue;
+                const currentVal = match.value || '';
+                if (currentVal !== targetVal) {
+                    dirtySettings[`nic:${propName}`] = {
+                        category: 'nic', name: propName,
+                        originalValue: currentVal, newValue: targetVal
+                    };
+                    changeCount++;
+                }
+            }
+        }
+
+        // 2. Netsh TCP globals
+        if (imported.netsh) {
+            for (const [key, targetVal] of Object.entries(imported.netsh)) {
+                const match = allSettings.netsh.find(s => (s.netshKey || s.displayName) === key);
+                if (!match) continue;
+                const currentVal = match.value || '';
+                if (currentVal.toLowerCase() !== targetVal.toLowerCase()) {
+                    dirtySettings[`netsh:${key}`] = {
+                        category: 'netsh', name: key,
+                        originalValue: currentVal, newValue: targetVal
+                    };
+                    changeCount++;
+                }
+            }
+        }
+
+        // 3. Per-interface registry
+        if (imported['registry-interface']) {
+            for (const [key, targetVal] of Object.entries(imported['registry-interface'])) {
+                const match = allSettings['registry-interface'].find(s => s.displayName === key);
+                const currentRaw = match ? (match.rawValue !== undefined && match.rawValue !== null ? String(match.rawValue) : '') : '';
+                const currentDisplay = match ? (match.value || '') : '';
+                if (currentRaw !== targetVal && currentDisplay !== targetVal) {
+                    dirtySettings[`registry-interface:${key}`] = {
+                        category: 'registry-interface', name: key,
+                        originalValue: currentRaw || currentDisplay, newValue: targetVal
+                    };
+                    changeCount++;
+                }
+            }
+        }
+
+        // 4. System registry
+        if (imported['registry-system']) {
+            for (const [key, targetVal] of Object.entries(imported['registry-system'])) {
+                const match = allSettings['registry-system'].find(s => s.displayName === key);
+                const currentRaw = match ? (match.rawValue !== undefined && match.rawValue !== null ? String(match.rawValue) : '') : '';
+                if (currentRaw !== targetVal) {
+                    dirtySettings[`registry-system:${key}`] = {
+                        category: 'registry-system', name: key,
+                        originalValue: currentRaw, newValue: targetVal
+                    };
+                    changeCount++;
+                }
+            }
+        }
+
+        // 5. Power
+        if (imported.power) {
+            for (const [key, targetVal] of Object.entries(imported.power)) {
+                const match = allSettings.power.find(s => s.displayName === key);
+                if (!match) continue;
+                const currentVal = match.value || '';
+                if (currentVal !== targetVal) {
+                    dirtySettings[`power:${key}`] = {
+                        category: 'power', name: key,
+                        originalValue: currentVal, newValue: targetVal
+                    };
+                    changeCount++;
+                }
+            }
+        }
+
+        const fileName = result.path ? result.path.split(/[\\/]/).pop() : 'file';
+        activePresetName = null;
+        document.querySelectorAll('.preset-pill').forEach(p => p.classList.remove('active'));
+
+        if (changeCount === 0) {
+            addLogEntry('info', `Imported ${fileName} — all settings already match, nothing to change.`);
+        } else {
+            addLogEntry('info', `Imported ${fileName}: ${changeCount} change(s) staged — review and click Apply`);
+        }
+
+        updateApplyBar();
+        renderCurrentTab();
+    }
 
     /* ─── Legacy Actions ─────────────────────────────────────────── */
     async function onBackup() {

@@ -30,7 +30,7 @@
 ## Deferred (Future Session)
 - [x] #6 — Optimizer NIC bounce UX optimization (reconnect overlay)
 - [ ] #7 — Unit tests for PS1 value matching and JSON parsing
-- [ ] #10 — Full config export/import feature
+- [x] #10 — Full config export/import feature
 
 ## Phase 3: Optimizer Improvements & Live HUD
 - [x] Migrate static activity log to floating toast notifications (Live Activity HUD)
@@ -48,5 +48,13 @@
   - [x] Zone 2: Analysis module (idle config / active comparison)
   - [x] Zone 3: Color-coded results timeline (newest-first)
 - [x] Optimizer already-set settings now probe the inverse to confirm optimality
-- [ ] Settings export/import feature
+- [x] Settings export/import feature
 - [ ] Dedicated live monitoring tab with historical latency graph
+
+## Phase 5: Optimizer Improvements
+- [x] Fix delta colors for probe-inverse tests (green = optimal, red = regression)
+- [x] Add directional arrows (▼ better / ▲ worse) to delta labels
+- [x] Persist analysis timeline and summary across tab switches
+- [x] Implement final summary dashboard (`renderOptBeforeAfterDashboard()`)
+- [x] Grouped testing engine — batch settings in 4 groups, benchmark once per group
+- [x] Manual tab auto-highlights optimizer-changed settings with cyan border + ✔ badge

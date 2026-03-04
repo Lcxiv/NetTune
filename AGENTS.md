@@ -93,12 +93,15 @@ The entire UI is a single IIFE — no module system. Key rules:
 **Skills:** `backend-patterns`, `frontend-patterns`
 **File:** `app/renderer/app.js` — `startOptimizer()` and `az*` helper functions
 
-The analyzer uses a "Signal Probe" 3-zone UI (progress dots, comparison module, timeline feed). Key rules:
-- Test queue in `tests[]` array: each entry needs `{ cat, name, targets[], dropsLink, why }`
-- Phase 1 (Instant): registry-interface, registry-system, netsh settings
-- Phase 2 (Link-drop risk): NIC hardware settings that bounce the adapter
+The analyzer uses a "Signal Probe" 3-zone UI (progress dots, comparison module, timeline feed) with grouped testing. Key rules:
+- Settings organized into 4 priority groups: TCP Stack, System Throttle, TCP Offload, NIC Adapter
+- Groups are batch-applied and benchmarked once; individual fallback if group doesn't improve
+- Phase 2 (NIC Adapter) settings bounce the adapter — use `showPhase2Modal()` for confirmation
 - **Already-set testing**: settings at target get a reverse-probe benchmark to confirm optimality (always reverts to target)
 - `waitForNetwork()` polls `getLinkStatus()` for physical hardware disconnects, then does 2-ping validation
+- `azSetMeasured(ms, delta, isProbe)` — `isProbe` flag flips delta colors for probe-inverse scenarios
+- State persistence: `analyzerTimeline[]` + `analyzerSummaryHtml` survive tab switches, cleared on new analysis
+- `optimizerChangedSettings` Set tracks kept settings → highlights them in Manual tab with `row-optimizer-changed` CSS
 - After a revert, check `revertRes.ok` and log if it failed
 - Benchmark score formula: `avg + jitter×2 + packetLoss×50` (lower = better)
 - `resolveTestValue()` does fuzzy matching on validValues — always pass an array of aliases as `targets`
